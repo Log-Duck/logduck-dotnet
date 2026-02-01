@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>LogDuck</RootNamespace>
+
+    <!-- NuGet Package Metadata -->
+    <PackageId>LogDuck</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>LogDuck</Authors>
+    <Description>Official .NET SDK for LogDuck event logging and notification service</Description>
+    <PackageTags>logging;events;notifications;logduck</PackageTags>
+    <PackageProjectUrl>https://logduck.com</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/hunderi/LogDuck</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Http" Version="9.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="9.0.0" />
+    <PackageReference Include="Microsoft.Extensions.Options" Version="9.0.0" />
+  </ItemGroup>
+
+</Project>
