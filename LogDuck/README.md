@@ -8,18 +8,11 @@ Official .NET SDK for [LogDuck](https://logduck.com) - an event logging and noti
 dotnet add package LogDuck
 ```
 
-## Dependency Injection Setup
+## Setup
 
-Register LogDuck in your `Program.cs`:
+### Option 1: Configuration File (Recommended)
 
-```csharp
-builder.Services.AddLogDuck(options =>
-{
-    options.ApiKey = builder.Configuration["LogDuck:ApiKey"]!;
-});
-```
-
-Add your API key to `appsettings.json`:
+Add to `appsettings.json`:
 
 ```json
 {
@@ -29,32 +22,29 @@ Add your API key to `appsettings.json`:
 }
 ```
 
-Then inject `ILogDuckClient` into your services:
+Register in `Program.cs`:
 
 ```csharp
-public class MyService
-{
-    private readonly ILogDuckClient _logDuck;
-
-    public MyService(ILogDuckClient logDuck)
-    {
-        _logDuck = logDuck;
-    }
-}
+builder.Services.AddLogDuck(builder.Configuration);
 ```
 
-## Quick Start
+### Option 2: Programmatic Configuration
 
-### With Dependency Injection (Recommended)
+Use this when you need to set options dynamically:
 
 ```csharp
-// Program.cs
 builder.Services.AddLogDuck(options =>
 {
     options.ApiKey = builder.Configuration["LogDuck:ApiKey"]!;
+    options.SourcePrefix = builder.Environment.EnvironmentName.ToLower();
 });
+```
 
-// In your service
+## Usage
+
+Inject `ILogDuckClient` and send events:
+
+```csharp
 public class OrderService
 {
     private readonly ILogDuckClient _logDuck;
@@ -73,38 +63,11 @@ public class OrderService
             Data = new Dictionary<string, object?>
             {
                 ["orderId"] = order.Id,
-                ["amount"] = order.Total,
-                ["customer"] = order.CustomerEmail
+                ["amount"] = order.Total
             }
         });
     }
 }
-```
-
-### Direct Instantiation
-
-```csharp
-using LogDuck;
-using Microsoft.Extensions.Options;
-
-var options = Options.Create(new LogDuckOptions
-{
-    ApiKey = "your-api-key"
-});
-
-using var httpClient = new HttpClient();
-var client = new LogDuckClient(httpClient, options);
-
-await client.SendEventAsync(new LogDuckEvent
-{
-    Type = "user.signup",
-    Source = "my-app",
-    Data = new Dictionary<string, object?>
-    {
-        ["userId"] = "123",
-        ["plan"] = "premium"
-    }
-});
 ```
 
 ## Configuration Options
@@ -113,23 +76,13 @@ await client.SendEventAsync(new LogDuckEvent
 |--------|------|---------|-------------|
 | `ApiKey` | string | `""` | Your LogDuck API key (required) |
 | `SourcePrefix` | string? | `null` | Prefix prepended to all event sources (max 20 characters) |
-| `ThrowOnError` | bool | `false` | When `true`, throws `LogDuckException` on errors. When `false`, logs errors and returns `null`. |
+| `ThrowOnError` | bool | `false` | When `true`, throws `LogDuckException` on errors |
 
 ## Source Prefix
 
-Use `SourcePrefix` to automatically prepend a value to all event sources. This is useful for distinguishing events from different environments:
+Use `SourcePrefix` to tag events by environment. Events with `Source = "order-service"` become `"production:order-service"`.
 
-```csharp
-builder.Services.AddLogDuck(options =>
-{
-    options.ApiKey = builder.Configuration["LogDuck:ApiKey"]!;
-    options.SourcePrefix = builder.Environment.EnvironmentName.ToLower(); // "production", "staging", etc.
-});
-```
-
-With this configuration, an event with `Source = "order-service"` becomes `"production:order-service"`.
-
-You can also configure it via `appsettings.json`:
+**Via appsettings.json:**
 
 ```json
 {
@@ -140,20 +93,13 @@ You can also configure it via `appsettings.json`:
 }
 ```
 
-## Sending Events
+**Via code (dynamic):**
 
 ```csharp
-await client.SendEventAsync(new LogDuckEvent
+builder.Services.AddLogDuck(options =>
 {
-    Type = "subscription.upgraded",
-    Source = "billing-service",
-    Subject = "user-456",
-    Data = new Dictionary<string, object?>
-    {
-        ["plan"] = "enterprise",
-        ["seats"] = 50
-    },
-    Emoji = "rocket"
+    options.ApiKey = builder.Configuration["LogDuck:ApiKey"]!;
+    options.SourcePrefix = builder.Environment.EnvironmentName.ToLower();
 });
 ```
 
@@ -162,15 +108,9 @@ await client.SendEventAsync(new LogDuckEvent
 By default, errors are logged and methods return `null`. Enable `ThrowOnError` to catch exceptions:
 
 ```csharp
-builder.Services.AddLogDuck(options =>
-{
-    options.ApiKey = "your-api-key";
-    options.ThrowOnError = true;
-});
-
 try
 {
-    await client.SendEventAsync(new LogDuckEvent { Type = "event.type", Source = "source" });
+    await _logDuck.SendEventAsync(new LogDuckEvent { Type = "event.type", Source = "source" });
 }
 catch (LogDuckException ex)
 {
