@@ -8,12 +8,11 @@
 
     <!-- NuGet Package Metadata -->
     <PackageId>LogDuck</PackageId>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>LogDuck</Authors>
     <Description>Official .NET SDK for LogDuck event logging and notification service</Description>
     <PackageTags>logging;events;notifications;logduck</PackageTags>
     <PackageProjectUrl>https://logduck.com</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/hunderi/LogDuck</RepositoryUrl>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>

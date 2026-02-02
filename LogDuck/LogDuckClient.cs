@@ -12,7 +12,9 @@ public class LogDuckClient : ILogDuckClient
     private readonly HttpClient _httpClient;
     private readonly LogDuckOptions _options;
     private readonly ILogger<LogDuckClient>? _logger;
-    private readonly string _apiVersion;
+    private readonly string? _sourcePrefix;
+
+    private const int MaxSourcePrefixLength = 20;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -28,59 +30,28 @@ public class LogDuckClient : ILogDuckClient
         _options = options.Value;
         _logger = logger;
 
-        // Validate and apply BaseUrl with fallback
-        if (!TrySetBaseAddress(_options.BaseUrl))
-        {
-            LogWarning("LogDuck BaseUrl is invalid, using default: https://api.logduck.com");
-            _httpClient.BaseAddress = new Uri("https://api.logduck.com");
-        }
+        _httpClient.BaseAddress = new Uri("https://api.logduck.com");
+        _httpClient.Timeout = TimeSpan.FromSeconds(30);
 
-        // Validate and apply Timeout with fallback
-        if (_options.Timeout <= TimeSpan.Zero)
-        {
-            LogWarning("LogDuck Timeout must be positive, using default: 30 seconds");
-            _httpClient.Timeout = TimeSpan.FromSeconds(30);
-        }
-        else
-        {
-            _httpClient.Timeout = _options.Timeout;
-        }
-
-        // Validate ApiVersion
-        if (string.IsNullOrWhiteSpace(_options.ApiVersion) || _options.ApiVersion.Contains('/'))
-        {
-            LogWarning("LogDuck ApiVersion is invalid, using default: v1");
-            _apiVersion = "v1";
-        }
-        else
-        {
-            _apiVersion = _options.ApiVersion;
-        }
-
-        // Warn about missing API key
         if (string.IsNullOrEmpty(_options.ApiKey))
         {
             LogWarning("LogDuck API key is not configured - all requests will fail");
         }
 
+        if (!string.IsNullOrWhiteSpace(_options.SourcePrefix))
+        {
+            if (_options.SourcePrefix.Length > MaxSourcePrefixLength)
+            {
+                LogWarning($"LogDuck SourcePrefix exceeds {MaxSourcePrefixLength} characters and will be ignored");
+            }
+            else
+            {
+                _sourcePrefix = _options.SourcePrefix;
+            }
+        }
+
         _httpClient.DefaultRequestHeaders.Add("X-API-Key", _options.ApiKey);
         _httpClient.DefaultRequestHeaders.Add("User-Agent", "LogDuck-DotNet/1.0");
-    }
-
-    private bool TrySetBaseAddress(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url))
-            return false;
-
-        try
-        {
-            _httpClient.BaseAddress = new Uri(url);
-            return true;
-        }
-        catch (UriFormatException)
-        {
-            return false;
-        }
     }
 
     private void LogWarning(string message, Exception? exception = null)
@@ -120,23 +91,29 @@ public class LogDuckClient : ILogDuckClient
         return isValid;
     }
 
-    public Task<LogDuckResponse?> SendEventAsync(string type, string source, CancellationToken cancellationToken = default)
-    {
-        return SendEventAsync(new LogDuckEvent { Type = type, Source = source }, cancellationToken);
-    }
-
-    public Task<LogDuckResponse?> SendEventAsync(string type, string source, Dictionary<string, object?> data, CancellationToken cancellationToken = default)
-    {
-        return SendEventAsync(new LogDuckEvent { Type = type, Source = source, Data = data }, cancellationToken);
-    }
-
     public async Task<LogDuckResponse?> SendEventAsync(LogDuckEvent logEvent, CancellationToken cancellationToken = default)
     {
         try
         {
-            var url = $"/{_apiVersion}/events";
+            var url = "/v1/events";
 
-            using var response = await _httpClient.PostAsJsonAsync(url, logEvent, JsonOptions, cancellationToken);
+            var eventToSend = logEvent;
+            if (_sourcePrefix != null && !string.IsNullOrEmpty(logEvent.Source))
+            {
+                eventToSend = new LogDuckEvent
+                {
+                    Type = logEvent.Type,
+                    Source = $"{_sourcePrefix}:{logEvent.Source}",
+                    Subject = logEvent.Subject,
+                    SessionId = logEvent.SessionId,
+                    Time = logEvent.Time,
+                    Data = logEvent.Data,
+                    Metadata = logEvent.Metadata,
+                    Emoji = logEvent.Emoji
+                };
+            }
+
+            using var response = await _httpClient.PostAsJsonAsync(url, eventToSend, JsonOptions, cancellationToken);
             var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
 
             if (!response.IsSuccessStatusCode)
