@@ -12,7 +12,7 @@ net8.0, net9.0, net10.0
 |------|---------|
 | `LogDuck/ILogDuckClient.cs` | Client interface |
 | `LogDuck/LogDuckClient.cs` | Implementation (validation, retry, idempotency) |
-| `LogDuck/LogDuckOptions.cs` | Config: ApiKey, Source, RetryEnabled, Timeout, ThrowOnError |
+| `LogDuck/LogDuckOptions.cs` | Config: ApiKey, Source, RetryEnabled, MaxRetryDelay, Timeout, ThrowOnError |
 | `LogDuck/LogDuckEvent.cs` | Event model |
 | `LogDuck/LogDuckResponse.cs` | Response model |
 | `LogDuck/LogDuckException.cs` | Exception type |
@@ -22,7 +22,8 @@ net8.0, net9.0, net10.0
 ## Behavior
 
 - **Source**: Set once in `LogDuckOptions`, identifies the calling app/service. Included in every event.
-- **Retry**: 1 retry with 1s delay on 5xx/network errors. No retry on 4xx.
+- **Retry**: 1 retry on transient failures — 5xx and network errors (1s delay), and rate limits (429), which wait for the period the server gives in `Retry-After`. No retry on other 4xx.
+- **Rate limits (429)**: The ingestion endpoint limits each API key per minute. A 429 is retried once, honouring `Retry-After`, but never for longer than `MaxRetryDelay` (default 10s) — a logging SDK must not block its caller for a full rate-limit window, which can be 60s. When the wait would exceed the cap the client gives up immediately, and the failure carries `LogDuckException.RetryAfter` so the app can queue the event rather than lose it.
 - **Idempotency**: UUID `Idempotency-Key` header per request, same key across retries. Server deduplicates via Firestore doc ID.
 - **Error handling**: Silent by default — on error `SendEventAsync` returns `null` and logs a warning (no error object in the response). Set `ThrowOnError = true` to throw `LogDuckException`.
 - **Validation**: `ValidateConfiguration()` checks API key present + `ld_` prefix, and Source present + ≤200 chars. `SendEventAsync` also validates the event before sending.
@@ -31,7 +32,7 @@ net8.0, net9.0, net10.0
 
 - **`LogDuckEvent`**: `Type` (required, ≤100), `Subject` (≤500), `SessionId` (≤256), `Time` (defaults to server time if unset), `Data` (`Dictionary<string,object?>`), `Metadata` (`Dictionary<string,object?>`), `Emoji` (≤10). `Source` is not on the event — it comes from `LogDuckOptions`.
 - **`LogDuckResponse`**: `Success`, `EventId`, `Time`.
-- **`LogDuckException`**: `StatusCode`, `ResponseBody`.
+- **`LogDuckException`**: `StatusCode`, `ResponseBody`, `RetryAfter` (set on 429 — how long the server asked us to wait).
 
 ## Logging
 

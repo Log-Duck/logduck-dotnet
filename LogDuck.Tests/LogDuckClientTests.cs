@@ -250,6 +250,133 @@ public class LogDuckClientTests
 
     #endregion
 
+    #region Rate Limit (429) Tests
+
+    // Before this, 429 fell into the blanket "4xx = client error, don't retry" branch: the event
+    // was dropped, Retry-After was never read, and the caller got null.
+    [Fact]
+    public async Task SendEventAsync_RetriesAfterRateLimit_AndSucceeds()
+    {
+        var successBody = JsonSerializer.Serialize(
+            new { success = true, eventId = "evt_1", time = DateTimeOffset.UtcNow }, JsonOptions);
+        var handler = new RateLimitThenSuccessHandler("1", successBody);
+        var client = CreateClient(handler);
+
+        var result = await client.SendEventAsync(new LogDuckEvent { Type = "test.event" });
+
+        Assert.NotNull(result);
+        Assert.True(result!.Success);
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task SendEventAsync_RateLimitRetryHonorsRetryAfter()
+    {
+        var successBody = JsonSerializer.Serialize(
+            new { success = true, eventId = "evt_1", time = DateTimeOffset.UtcNow }, JsonOptions);
+        var handler = new RateLimitThenSuccessHandler("2", successBody);
+        var client = CreateClient(handler);
+
+        var started = DateTimeOffset.UtcNow;
+        await client.SendEventAsync(new LogDuckEvent { Type = "test.event" });
+        var elapsed = DateTimeOffset.UtcNow - started;
+
+        // Waited roughly the 2s the server asked for, not the 1s used for 5xx retries.
+        Assert.True(elapsed >= TimeSpan.FromSeconds(1.5), $"waited only {elapsed.TotalSeconds:0.##}s");
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    // A logging SDK must not block its caller for a full rate-limit window. Beyond MaxRetryDelay it
+    // gives up immediately and hands back RetryAfter so the app can queue the event.
+    [Fact]
+    public async Task SendEventAsync_DoesNotWaitLongerThanMaxRetryDelay()
+    {
+        var handler = new AlwaysRateLimitedHandler("60");
+        var client = CreateClient(handler, o =>
+        {
+            o.MaxRetryDelay = TimeSpan.FromSeconds(2);
+            o.ThrowOnError = true;
+        });
+
+        var started = DateTimeOffset.UtcNow;
+        var ex = await Assert.ThrowsAsync<LogDuckException>(
+            () => client.SendEventAsync(new LogDuckEvent { Type = "test.event" }));
+        var elapsed = DateTimeOffset.UtcNow - started;
+
+        Assert.True(elapsed < TimeSpan.FromSeconds(2), $"blocked for {elapsed.TotalSeconds:0.##}s");
+        Assert.Equal(1, handler.CallCount);
+        Assert.Equal(TimeSpan.FromSeconds(60), ex.RetryAfter);
+    }
+
+    [Fact]
+    public async Task SendEventAsync_ExposesRetryAfterWhenStillLimited()
+    {
+        var handler = new AlwaysRateLimitedHandler("3");
+        var client = CreateClient(handler, o => o.ThrowOnError = true);
+
+        var ex = await Assert.ThrowsAsync<LogDuckException>(
+            () => client.SendEventAsync(new LogDuckEvent { Type = "test.event" }));
+
+        Assert.Equal((HttpStatusCode)429, ex.StatusCode);
+        Assert.Equal(TimeSpan.FromSeconds(3), ex.RetryAfter);
+        Assert.Equal(2, handler.CallCount); // retried once, still limited
+    }
+
+    [Fact]
+    public async Task SendEventAsync_RateLimitReturnsNullWhenNotThrowing()
+    {
+        var handler = new AlwaysRateLimitedHandler("3");
+        var client = CreateClient(handler);
+
+        var result = await client.SendEventAsync(new LogDuckEvent { Type = "test.event" });
+
+        Assert.Null(result);
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task SendEventAsync_NoRateLimitRetryWhenRetryDisabled()
+    {
+        var handler = new AlwaysRateLimitedHandler("1");
+        var client = CreateClient(handler, o => o.RetryEnabled = false);
+
+        var result = await client.SendEventAsync(new LogDuckEvent { Type = "test.event" });
+
+        Assert.Null(result);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    // A missing header must not mean "retry immediately" — that would hammer a server that just
+    // asked us to back off. Assume a full window instead.
+    [Fact]
+    public async Task SendEventAsync_MissingRetryAfterAssumesFullWindow()
+    {
+        var handler = new AlwaysRateLimitedHandler(retryAfter: null);
+        var client = CreateClient(handler, o => o.ThrowOnError = true);
+
+        var ex = await Assert.ThrowsAsync<LogDuckException>(
+            () => client.SendEventAsync(new LogDuckEvent { Type = "test.event" }));
+
+        Assert.Equal(TimeSpan.FromSeconds(60), ex.RetryAfter);
+        Assert.Equal(1, handler.CallCount); // 60s > default MaxRetryDelay, so no retry
+    }
+
+    [Fact]
+    public async Task SendEventAsync_RateLimitRetryReusesIdempotencyKey()
+    {
+        var successBody = JsonSerializer.Serialize(
+            new { success = true, eventId = "evt_1", time = DateTimeOffset.UtcNow }, JsonOptions);
+        var handler = new RecordingRateLimitHandler("1", successBody);
+        var client = CreateClient(handler);
+
+        await client.SendEventAsync(new LogDuckEvent { Type = "test.event" });
+
+        Assert.Equal(2, handler.CallCount);
+        Assert.Equal(handler.Keys[0], handler.Keys[1]);
+    }
+
+    #endregion
+
     #region Idempotency Tests
 
     [Fact]
@@ -516,6 +643,117 @@ public class ExceptionThenSuccessHandler : HttpMessageHandler
         CallCount++;
         if (CallCount == 1)
             throw _exception;
+
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(_successBody, System.Text.Encoding.UTF8, "application/json")
+        });
+    }
+}
+
+/// <summary>
+/// Mock handler that rate-limits the first call (429 + Retry-After), then succeeds.
+/// </summary>
+public class RateLimitThenSuccessHandler : HttpMessageHandler
+{
+    private readonly string? _retryAfter;
+    private readonly string _successBody;
+
+    public int CallCount { get; private set; }
+
+    public RateLimitThenSuccessHandler(string? retryAfter, string successBody)
+    {
+        _retryAfter = retryAfter;
+        _successBody = successBody;
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        CallCount++;
+
+        if (CallCount == 1)
+        {
+            var limited = new HttpResponseMessage((HttpStatusCode)429)
+            {
+                Content = new StringContent("{\"error\":\"Rate limit exceeded\"}", System.Text.Encoding.UTF8, "application/json")
+            };
+            if (_retryAfter != null)
+                limited.Headers.TryAddWithoutValidation("Retry-After", _retryAfter);
+            return Task.FromResult(limited);
+        }
+
+        return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(_successBody, System.Text.Encoding.UTF8, "application/json")
+        });
+    }
+}
+
+/// <summary>
+/// Mock handler that always rate-limits, with a configurable Retry-After.
+/// </summary>
+public class AlwaysRateLimitedHandler : HttpMessageHandler
+{
+    private readonly string? _retryAfter;
+
+    public int CallCount { get; private set; }
+
+    public AlwaysRateLimitedHandler(string? retryAfter)
+    {
+        _retryAfter = retryAfter;
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        CallCount++;
+
+        var response = new HttpResponseMessage((HttpStatusCode)429)
+        {
+            Content = new StringContent("{\"error\":\"Rate limit exceeded\"}", System.Text.Encoding.UTF8, "application/json")
+        };
+        if (_retryAfter != null)
+            response.Headers.TryAddWithoutValidation("Retry-After", _retryAfter);
+
+        return Task.FromResult(response);
+    }
+}
+
+/// <summary>
+/// Rate-limits the first call, then succeeds, recording the Idempotency-Key of every request.
+/// </summary>
+public class RecordingRateLimitHandler : HttpMessageHandler
+{
+    private readonly string _retryAfter;
+    private readonly string _successBody;
+
+    public int CallCount { get; private set; }
+    public List<string?> Keys { get; } = new();
+
+    public RecordingRateLimitHandler(string retryAfter, string successBody)
+    {
+        _retryAfter = retryAfter;
+        _successBody = successBody;
+    }
+
+    protected override Task<HttpResponseMessage> SendAsync(
+        HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        CallCount++;
+        Keys.Add(request.Headers.TryGetValues("Idempotency-Key", out var values)
+            ? values.FirstOrDefault()
+            : null);
+
+        if (CallCount == 1)
+        {
+            var limited = new HttpResponseMessage((HttpStatusCode)429)
+            {
+                Content = new StringContent("{\"error\":\"Rate limit exceeded\"}", System.Text.Encoding.UTF8, "application/json")
+            };
+            limited.Headers.TryAddWithoutValidation("Retry-After", _retryAfter);
+            return Task.FromResult(limited);
+        }
 
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {

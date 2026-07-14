@@ -167,7 +167,34 @@ public class LogDuckClient : ILogDuckClient
                     return result;
                 }
 
-                // 4xx = client error, don't retry
+                // 429 = rate limited. Retryable, unlike other 4xx: the server tells us when the
+                // current window resets, and the same Idempotency-Key makes the retry safe.
+                if ((int)response.StatusCode == 429)
+                {
+                    var retryAfter = GetRetryAfter(response);
+
+                    if (attempt < maxAttempts && retryAfter <= _options.MaxRetryDelay)
+                    {
+                        LogWarning($"LogDuck rate limited, retrying in {retryAfter.TotalSeconds:0.#}s...");
+                        await Task.Delay(retryAfter, cancellationToken);
+                        continue;
+                    }
+
+                    // Either out of attempts, or the wait is longer than the caller should be
+                    // blocked for. Surface RetryAfter so the app can queue the event rather than
+                    // silently lose it.
+                    var rateLimitEx = new LogDuckException(
+                        $"Rate limit exceeded. Retry after {retryAfter.TotalSeconds:0.#}s.",
+                        response.StatusCode, responseBody)
+                    {
+                        RetryAfter = retryAfter
+                    };
+                    if (_options.ThrowOnError) throw rateLimitEx;
+                    LogWarning($"LogDuck event dropped: rate limit exceeded, retry after {retryAfter.TotalSeconds:0.#}s", rateLimitEx);
+                    return null;
+                }
+
+                // Other 4xx = client error, don't retry
                 if ((int)response.StatusCode >= 400 && (int)response.StatusCode < 500)
                 {
                     var message = response.StatusCode switch
@@ -228,6 +255,32 @@ public class LogDuckClient : ILogDuckClient
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// How long the server asked us to wait, from the Retry-After header. Handles both forms the
+    /// spec allows: delta-seconds and an HTTP-date.
+    /// </summary>
+    private static TimeSpan GetRetryAfter(HttpResponseMessage response)
+    {
+        // The server rate-limits in fixed one-minute windows, so a missing or unparseable header
+        // can't be worse than a full window. Assume the maximum rather than retrying immediately
+        // and adding load to a server that just told us to back off.
+        var fallback = TimeSpan.FromSeconds(60);
+
+        var header = response.Headers.RetryAfter;
+        if (header is null) return fallback;
+
+        if (header.Delta is { } delta)
+            return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
+
+        if (header.Date is { } date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
+        }
+
+        return fallback;
     }
 
     private void LogWarning(string message, Exception? exception = null)
