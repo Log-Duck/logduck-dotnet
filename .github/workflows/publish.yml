@@ -1,0 +1,137 @@
+# Publishes the package to nuget.org.
+#
+#   git tag v2.0.1 && git push origin v2.0.1
+#
+# The tag carries the version, but LogDuck.csproj is still the source of truth:
+# the job fails unless the two agree. That keeps the shipped version readable in
+# the source tree instead of living only in git history, and turns a mistyped
+# tag into a failed build rather than a surprise package.
+#
+# Publishing uses nuget.org trusted publishing — no API key is stored here. The
+# job trades a signed GitHub OIDC token for a nuget.org key valid for one hour.
+# Configure the matching policy once at nuget.org → your profile → Trusted
+# Publishing, owned by whoever owns the `LogDuck` package:
+#   Repository Owner : Log-Duck
+#   Repository       : logduck-dotnet
+#   Workflow File    : publish.yml        (file name only, no path)
+#   Environment      : (leave empty — this job declares none)
+name: Publish
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+# A NuGet version can never be replaced, only unlisted. Two concurrent runs of
+# the same tag would race to push the identical package; let the first finish.
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      # Lets the job ask GitHub for the OIDC token it trades for a short-lived
+      # nuget.org key. Without it, NuGet/login fails with no token to send.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - name: Resolve and check the version
+        id: version
+        run: |
+          csproj=$(sed -n 's/.*<Version>\(.*\)<\/Version>.*/\1/p' LogDuck/LogDuck.csproj)
+          if [[ -z "$csproj" ]]; then
+            echo "::error::No <Version> found in LogDuck/LogDuck.csproj."
+            exit 1
+          fi
+
+          # A manual run has no tag to check against, so the csproj stands alone.
+          if [[ "${{ github.ref_type }}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [[ "$tag" != "$csproj" ]]; then
+              echo "::error::Tag says $tag but LogDuck.csproj says $csproj. Bump the csproj and re-tag."
+              exit 1
+            fi
+          fi
+
+          echo "Publishing version $csproj"
+          echo "value=$csproj" >> "$GITHUB_OUTPUT"
+
+      # nuget.org answers a push of an existing version with a 409, which is a
+      # confusing way to learn you forgot to bump. Ask up front instead. A 404
+      # means the package id has never been published at all, which is fine.
+      - name: Refuse to republish an existing version
+        run: |
+          v="${{ steps.version.outputs.value }}"
+          url="https://api.nuget.org/v3-flatcontainer/logduck/index.json"
+          body=$(curl -sf "$url") || { echo "Package not on nuget.org yet — first publish."; exit 0; }
+
+          if echo "$body" | jq -e --arg v "$v" '.versions | index($v)' >/dev/null; then
+            echo "::error::LogDuck $v is already on nuget.org. Versions are immutable there — bump and re-tag."
+            exit 1
+          fi
+          echo "Version $v is free."
+
+      - run: dotnet restore LogDuck/LogDuck.csproj
+      - run: dotnet build LogDuck/LogDuck.csproj --no-restore -c Release
+
+      # The tests have their own restore graph, so they build separately. Never
+      # push a package that has not passed them.
+      - run: dotnet test LogDuck.Tests/LogDuck.Tests.csproj -c Release
+
+      # ContinuousIntegrationBuild normalises paths embedded in the assembly, so
+      # the package does not carry a runner's directory layout, and it is what
+      # makes SourceLink resolve against the commit rather than a local path.
+      - name: Pack
+        run: |
+          dotnet pack LogDuck/LogDuck.csproj \
+            --no-build -c Release -o artifacts \
+            -p:ContinuousIntegrationBuild=true \
+            --include-symbols -p:SymbolPackageFormat=snupkg
+
+      - name: Check the publishing identity is configured
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+        run: |
+          if [[ -z "$NUGET_USER" ]]; then
+            echo "::error::NUGET_USER is not set. It is the nuget.org profile name that owns the trusted publishing policy — not an email address."
+            exit 1
+          fi
+
+      # This runs immediately before the push on purpose. The key expires an
+      # hour after issue, and a slow build ahead of it would burn that window.
+      - name: Exchange the OIDC token for a short-lived key
+        id: login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push to nuget.org
+        run: |
+          # The .snupkg rides along with its .nupkg automatically, so the glob
+          # deliberately matches only the latter. --skip-duplicate covers the
+          # race the pre-check above cannot: another run pushing in between.
+          dotnet nuget push "artifacts/*.nupkg" \
+            --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
+            --source https://api.nuget.org/v3/index.json \
+            --skip-duplicate
+
+      # The exact bytes that went to NuGet, kept for 90 days. Useful when a
+      # published package behaves differently from a local pack.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package-${{ steps.version.outputs.value }}
+          path: artifacts/*
+          if-no-files-found: error

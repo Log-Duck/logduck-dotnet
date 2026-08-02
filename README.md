@@ -182,3 +182,26 @@ curl -X POST https://api.logduck.com/v1/events \
 Full request and response reference: **[logduck.com/docs#api-reference](https://logduck.com/docs#api-reference)**.
 
 Going direct means you take on what the SDK handles: generating a valid `Idempotency-Key` per event and reusing it across retries, honouring `Retry-After` on a 429, and deciding which failures are worth retrying.
+
+## Development
+
+```bash
+dotnet build
+dotnet test
+dotnet pack -c Release
+```
+
+Releases are published by CI. Bump `<Version>` in `LogDuck/LogDuck.csproj`,
+commit, then tag that commit:
+
+```bash
+git tag v2.1.0 && git push origin v2.1.0
+```
+
+`publish.yml` refuses the release if the tag and the csproj disagree, or if that
+version is already on nuget.org — NuGet versions can be unlisted but never
+replaced, so a mistake there is permanent.
+
+## License
+
+MIT

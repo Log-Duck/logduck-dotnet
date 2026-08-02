@@ -1,0 +1,33 @@
+# Builds and tests the SDK on every push and pull request.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build_and_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+
+      # The library multi-targets net8.0/net9.0/net10.0, so every runtime it
+      # claims to support has to be installed or the build fails on the missing
+      # one.
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            9.0.x
+            10.0.x
+
+      - run: dotnet restore LogDuck/LogDuck.csproj
+      - run: dotnet build LogDuck/LogDuck.csproj --no-restore -c Release
+      - run: dotnet test LogDuck.Tests/LogDuck.Tests.csproj -c Release
+
+      # Packing in CI catches metadata errors — a missing README, a bad license
+      # expression — that only surface at pack time, not build time.
+      - run: dotnet pack LogDuck/LogDuck.csproj --no-build -c Release -o artifacts

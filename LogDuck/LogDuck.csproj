@@ -14,8 +14,18 @@
     <Description>Official .NET SDK for LogDuck event logging and notification service</Description>
     <PackageTags>logging;events;notifications;logduck</PackageTags>
     <PackageProjectUrl>https://logduck.com</PackageProjectUrl>
-<PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
+
+    <!-- Source linking. PublishRepositoryUrl puts the repository URL in the
+         package so nuget.org shows a "Source repository" link, and SourceLink
+         (built into the .NET 8+ SDK, so it needs no PackageReference) lets a
+         debugger step into this code from the published symbols.
+         EmbedUntrackedSources covers generated files that are not in git. -->
+    <RepositoryUrl>https://github.com/Log-Duck/logduck-dotnet</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
   </PropertyGroup>
 
   <ItemGroup>
@@ -25,7 +35,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <None Include="README.md" Pack="true" PackagePath="\"/>
+    <!-- The README lives at the repository root so GitHub renders it, and is
+         packed from there so nuget.org shows the same one. -->
+    <None Include="../README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
 </Project>
