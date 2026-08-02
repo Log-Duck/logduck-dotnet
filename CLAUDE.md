@@ -62,3 +62,16 @@ dotnet build
 dotnet test                # xUnit from LogDuck.Tests/
 dotnet pack -c Release     # Create NuGet package
 ```
+
+## Releasing
+
+CI publishes to nuget.org; nothing is uploaded by hand. Bump `<Version>` in
+`LogDuck/LogDuck.csproj`, commit, then tag the commit:
+
+```bash
+git tag dotnet-v2.1.0 && git push origin dotnet-v2.1.0
+```
+
+`dotnet-sdk-publish.yml` fails the release rather than shipping a surprise if the
+tag and the csproj disagree, or if that version already exists on nuget.org —
+NuGet versions can be unlisted but never replaced, so a mistake is permanent.
