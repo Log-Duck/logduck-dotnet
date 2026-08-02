@@ -10,6 +10,8 @@ Supports .NET 8, .NET 9, and .NET 10.
 dotnet add package LogDuck
 ```
 
+Create an API key in your project settings — see [Authentication](https://logduck.com/docs#authentication).
+
 ## Setup
 
 ### Option 1: Configuration File (Recommended)
@@ -78,12 +80,19 @@ public class OrderService
 | `ApiKey` | string | `""` | Your LogDuck API key (required, must start with `ld_`) |
 | `Source` | string | `""` | Identifies your app/service (required, max 200 chars) |
 | `ThrowOnError` | bool | `false` | When `true`, throws `LogDuckException` on errors |
-| `RetryEnabled` | bool | `true` | Retries once on transient errors (5xx, network failures) |
+| `RetryEnabled` | bool | `true` | Retries once on transient errors (5xx, network failures, 429) |
+| `MaxRetryDelay` | TimeSpan | 10s | Longest the client will wait before retrying a rate-limited (429) request |
 | `Timeout` | TimeSpan | 30s | HTTP request timeout |
 
 ## Retry Behavior
 
-By default, the SDK retries once with a 1-second delay on transient errors (5xx responses, network failures). Client errors (4xx) are not retried.
+| Response | Behaviour |
+|----------|-----------|
+| 5xx, network failure, timeout | Retried once after 1 second |
+| 429 | Retried once after the server's `Retry-After`, but only if that fits inside `MaxRetryDelay` |
+| Any other 4xx | Never retried — it will fail identically the second time |
+
+The server rate-limits each API key in fixed one-minute windows, so `Retry-After` can be as much as 60 seconds. Blocking your caller that long is rarely acceptable, so beyond `MaxRetryDelay` the client gives up immediately and puts the remaining wait on `LogDuckException.RetryAfter`, letting you queue the event instead of losing it.
 
 Each request includes an `Idempotency-Key` header (auto-generated UUID). The same key is sent on retries so the server can deduplicate. **This header is required** — if you're using the HTTP API directly, you must set it yourself. The value can be any string matching `^[a-zA-Z0-9_-]{16,36}$` (e.g. UUID v4, nanoid). We recommend UUID v4:
 
@@ -116,12 +125,20 @@ builder.Services.AddLogDuck(options =>
     options.ThrowOnError = true;
 });
 
+// _logDuck is the injected ILogDuckClient — see Usage above.
 try
 {
-    await _logDuck.SendEventAsync(new LogDuckEvent { Type = "event.type" });
+    await _logDuck.SendEventAsync(new LogDuckEvent { Type = "order.completed" });
 }
 catch (LogDuckException ex)
 {
+    if (ex.RetryAfter is { } retryAfter)
+    {
+        // Rate limited for longer than the client will wait.
+        // Queue it rather than lose it — this queue is yours, not the SDK's.
+        _pendingEvents.Enqueue((eventToSend, DateTimeOffset.UtcNow + retryAfter));
+    }
+
     Console.WriteLine($"Status: {ex.StatusCode}, Body: {ex.ResponseBody}");
 }
 ```
@@ -147,3 +164,21 @@ if (!logDuck.ValidateConfiguration())
     // Handle misconfiguration
 }
 ```
+
+**Naming `Type`:** the server lowercases it and requires `^[a-z][a-z0-9_.]*$` — letters, digits, `_` and `.`, starting with a letter. So `order.placed` and `user.signup_completed` are fine; `order-placed` is rejected with a 400. Dots are the conventional separator.
+
+## Using the API without the SDK
+
+The SDK is a convenience, not a requirement — `POST /v1/events` is a plain JSON endpoint over HTTPS, usable from any language or from `curl`:
+
+```bash
+curl -X POST https://api.logduck.com/v1/events \
+  -H "X-API-Key: ld_your_api_key" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -H "Content-Type: application/json" \
+  -d '{"type":"order.completed","source":"my-service","subject":"Order #1234"}'
+```
+
+Full request and response reference: **[logduck.com/docs#api-reference](https://logduck.com/docs#api-reference)**.
+
+Going direct means you take on what the SDK handles: generating a valid `Idempotency-Key` per event and reusing it across retries, honouring `Retry-After` on a 429, and deciding which failures are worth retrying.
