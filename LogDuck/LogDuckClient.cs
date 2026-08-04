@@ -117,6 +117,8 @@ public class LogDuckClient : ILogDuckClient
             return "Subject exceeds 500 characters";
         if (logEvent.SessionId?.Length > 256)
             return "SessionId exceeds 256 characters";
+        if (logEvent.Message?.Length > 500)
+            return "Message exceeds 500 characters";
         if (logEvent.Emoji?.Length > 10)
             return "Emoji exceeds 10 characters";
 
@@ -131,9 +133,9 @@ public class LogDuckClient : ILogDuckClient
             Source = _options.Source,
             Subject = logEvent.Subject,
             SessionId = logEvent.SessionId,
+            Message = logEvent.Message,
             Time = logEvent.Time,
             Data = logEvent.Data,
-            Metadata = logEvent.Metadata,
             Emoji = logEvent.Emoji
         };
     }
@@ -315,9 +317,13 @@ public class LogDuckClient : ILogDuckClient
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Subject { get; set; }
 
-        [JsonPropertyName("sessionId")]
+        [JsonPropertyName("sessionid")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? SessionId { get; set; }
+
+        [JsonPropertyName("message")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? Message { get; set; }
 
         [JsonPropertyName("time")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -326,10 +332,6 @@ public class LogDuckClient : ILogDuckClient
         [JsonPropertyName("data")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public Dictionary<string, object?>? Data { get; set; }
-
-        [JsonPropertyName("metadata")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public Dictionary<string, object?>? Metadata { get; set; }
 
         [JsonPropertyName("emoji")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

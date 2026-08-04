@@ -24,9 +24,24 @@ public class LogDuckEvent
     /// <summary>
     /// Session identifier for correlating related events. Max 256 characters.
     /// </summary>
-    [JsonPropertyName("sessionId")]
+    /// <remarks>
+    /// Sent as <c>sessionid</c>. A CloudEvents extension attribute name must be
+    /// lowercase alphanumeric, so the wire name differs from the C# property.
+    /// </remarks>
+    [JsonPropertyName("sessionid")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? SessionId { get; set; }
+
+    /// <summary>
+    /// Human-readable summary of the event. Max 500 characters.
+    /// </summary>
+    /// <remarks>
+    /// This is what a push notification shows. Without it the notification body
+    /// falls back to listing the first few <see cref="Data"/> keys.
+    /// </remarks>
+    [JsonPropertyName("message")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Message { get; set; }
 
     /// <summary>
     /// Event timestamp. If not set, the server uses the current time.
@@ -41,13 +56,6 @@ public class LogDuckEvent
     [JsonPropertyName("data")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, object?>? Data { get; set; }
-
-    /// <summary>
-    /// Additional metadata for the event.
-    /// </summary>
-    [JsonPropertyName("metadata")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public Dictionary<string, object?>? Metadata { get; set; }
 
     /// <summary>
     /// Emoji displayed with the event in the dashboard. Max 10 characters.

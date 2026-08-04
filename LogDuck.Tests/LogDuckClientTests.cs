@@ -36,6 +36,75 @@ public class LogDuckClientTests
         return new MockHttpHandler(statusCode, body);
     }
 
+    /// <summary>
+    /// The wire names are the contract, and they are not the C# property names.
+    /// A CloudEvents extension attribute must be lowercase alphanumeric, so
+    /// SessionId serializes as "sessionid". Renaming the property is harmless;
+    /// changing the JsonPropertyName silently drops the field, because the
+    /// server ignores what it does not recognise.
+    /// </summary>
+    [Fact]
+    public async Task SendEventAsync_SerializesCloudEventsWireNames()
+    {
+        var handler = CreateMockHandler(HttpStatusCode.OK, new { success = true, eventId = "e1" });
+        var client = CreateClient(handler);
+
+        await client.SendEventAsync(new LogDuckEvent
+        {
+            Type = "order.placed",
+            Subject = "order_9127",
+            SessionId = "sess_8f21c",
+            Message = "Order placed on the Pro plan",
+            Emoji = "\U0001F6D2",
+            Data = new Dictionary<string, object?> { ["total"] = 4999 }
+        });
+
+        var body = handler.LastRequestBody!;
+        using var doc = JsonDocument.Parse(body);
+        var root = doc.RootElement;
+
+        Assert.Equal("order.placed", root.GetProperty("type").GetString());
+        Assert.Equal("test-service", root.GetProperty("source").GetString());
+        Assert.Equal("order_9127", root.GetProperty("subject").GetString());
+        Assert.Equal("sess_8f21c", root.GetProperty("sessionid").GetString());
+        Assert.Equal("Order placed on the Pro plan", root.GetProperty("message").GetString());
+
+        // The camelCase name must not appear - the server would discard it.
+        Assert.False(root.TryGetProperty("sessionId", out _));
+        // metadata is server-derived now and must never be sent.
+        Assert.False(root.TryGetProperty("metadata", out _));
+    }
+
+    [Fact]
+    public async Task SendEventAsync_OmitsMessageWhenNotSet()
+    {
+        var handler = CreateMockHandler(HttpStatusCode.OK, new { success = true, eventId = "e1" });
+        var client = CreateClient(handler);
+
+        await client.SendEventAsync(new LogDuckEvent { Type = "order.placed" });
+
+        using var doc = JsonDocument.Parse(handler.LastRequestBody!);
+        Assert.False(doc.RootElement.TryGetProperty("message", out _));
+        Assert.False(doc.RootElement.TryGetProperty("sessionid", out _));
+    }
+
+    [Fact]
+    public async Task SendEventAsync_RejectsOverlongMessage()
+    {
+        var handler = CreateMockHandler(HttpStatusCode.OK);
+        var client = CreateClient(handler);
+
+        var result = await client.SendEventAsync(new LogDuckEvent
+        {
+            Type = "order.placed",
+            Message = new string('x', 501)
+        });
+
+        Assert.Null(result);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+
     #region Validation Tests
 
     [Fact]

@@ -62,7 +62,8 @@ public class OrderService
         await _logDuck.SendEventAsync(new LogDuckEvent
         {
             Type = "order.completed",
-            Subject = $"Order #{order.Id} completed",
+            Subject = $"order_{order.Id}",
+            Message = $"Order #{order.Id} completed",
             Data = new Dictionary<string, object?>
             {
                 ["orderId"] = order.Id,
@@ -153,6 +154,7 @@ The SDK validates events before sending:
 | `Source` (from config) | Required, max 200 characters |
 | `Subject` | Max 500 characters |
 | `SessionId` | Max 256 characters |
+| `Message` | Max 500 characters |
 | `Emoji` | Max 10 characters |
 
 Use `ValidateConfiguration()` to check your setup at startup:
@@ -164,6 +166,15 @@ if (!logDuck.ValidateConfiguration())
     // Handle misconfiguration
 }
 ```
+
+**Wire names.** The event is a CloudEvents 1.0 document, and a CloudEvents
+extension attribute name must be lowercase alphanumeric. `SessionId` is
+therefore sent as `sessionid`. Every other property maps to its own lowercase
+name. You only need this if you are comparing against the raw HTTP API.
+
+**`Message` is what a push notification shows.** Without it the notification
+body falls back to listing the first few `Data` keys, which reads like
+`orderId: 1234, amount: 4999` rather than "Order #1234 completed".
 
 **Naming `Type`:** the server lowercases it and requires `^[a-z][a-z0-9_.]*$` — letters, digits, `_` and `.`, starting with a letter. So `order.placed` and `user.signup_completed` are fine; `order-placed` is rejected with a 400. Dots are the conventional separator.
 
