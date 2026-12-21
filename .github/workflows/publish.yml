@@ -1,6 +1,6 @@
 # Publishes the package to nuget.org.
 #
-#   git tag v2.0.1 && git push origin v2.0.1
+#   git tag vX.Y.Z && git push origin vX.Y.Z
 #
 # The tag carries the version, but LogDuck.csproj is still the source of truth:
 # the job fails unless the two agree. That keeps the shipped version readable in
@@ -41,12 +41,11 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
+            11.0.x
 
       - name: Resolve and check the version
         id: version
@@ -89,7 +88,8 @@ jobs:
 
       # The tests have their own restore graph, so they build separately. Never
       # push a package that has not passed them.
-      - run: dotnet test LogDuck.Tests/LogDuck.Tests.csproj -c Release
+      - run: dotnet test --project LogDuck.Tests -c Release --framework net10.0
+      - run: dotnet test --project LogDuck.Tests -c Release --framework net11.0
 
       # ContinuousIntegrationBuild normalises paths embedded in the assembly, so
       # the package does not carry a runner's directory layout, and it is what

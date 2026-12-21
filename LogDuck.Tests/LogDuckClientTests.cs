@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
-using Moq;
 using Xunit;
 
 namespace LogDuck.Tests;
