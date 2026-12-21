@@ -15,7 +15,9 @@ public class LogDuckEvent
     public required string Type { get; set; }
 
     /// <summary>
-    /// Short description of what happened. Max 500 characters.
+    /// What the event is about: the resource or user it concerns, as an identifier, e.g.
+    /// <c>order_9127</c>. Events are filtered by it, and goal steps are joined on it. Describe
+    /// what happened in <see cref="Message"/>. Max 500 characters.
     /// </summary>
     [JsonPropertyName("subject")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -51,14 +53,15 @@ public class LogDuckEvent
     public DateTimeOffset? Time { get; set; }
 
     /// <summary>
-    /// Arbitrary event data payload.
+    /// Arbitrary event data payload. Max 57,344 bytes as compact UTF-8 JSON.
     /// </summary>
     [JsonPropertyName("data")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, object?>? Data { get; set; }
 
     /// <summary>
-    /// Emoji displayed with the event in the dashboard. Max 10 characters.
+    /// Emoji displayed with the event in the dashboard. Max 10 characters. The server drops a
+    /// value that is not an emoji.
     /// </summary>
     [JsonPropertyName("emoji")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

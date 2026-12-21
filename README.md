@@ -2,7 +2,7 @@
 
 Official .NET SDK for [LogDuck](https://logduck.com) - an event logging and notification service for developers.
 
-Supports .NET 8, .NET 9, and .NET 10.
+Supports .NET 10 and later.
 
 ## Installation
 
@@ -81,9 +81,12 @@ public class OrderService
 | `ApiKey` | string | `""` | Your LogDuck API key (required, must start with `ld_`) |
 | `Source` | string | `""` | Identifies your app/service (required, max 200 chars) |
 | `ThrowOnError` | bool | `false` | When `true`, throws `LogDuckException` on errors |
-| `RetryEnabled` | bool | `true` | Retries once on transient errors (5xx, network failures, 429) |
+| `RetryEnabled` | bool | `true` | Retries once on transient errors (5xx, network failures, timeouts, 429) |
 | `MaxRetryDelay` | TimeSpan | 10s | Longest the client will wait before retrying a rate-limited (429) request |
-| `Timeout` | TimeSpan | 30s | HTTP request timeout |
+| `Timeout` | TimeSpan | 30s | Time limit for one attempt |
+| `BaseUrl` | string | `https://api.logduck.com` | API base URL; `/v1/events` is appended |
+
+The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared.
 
 ## Retry Behavior
 
@@ -91,7 +94,10 @@ public class OrderService
 |----------|-----------|
 | 5xx, network failure, timeout | Retried once after 1 second |
 | 429 | Retried once after the server's `Retry-After`, but only if that fits inside `MaxRetryDelay` |
+| 429 `EVENT_CAP_EXCEEDED` | Never retried — the project's monthly cap clears only when the billing cycle resets |
 | Any other 4xx | Never retried — it will fail identically the second time |
+
+A whole send, retry and wait included, takes at most `Timeout + MaxRetryDelay` (40 seconds with the defaults). Each attempt is limited to `Timeout` and to what is left of that total, and a retry is skipped when its wait would not end inside it.
 
 The server rate-limits each API key in fixed one-minute windows, so `Retry-After` can be as much as 60 seconds. Blocking your caller that long is rarely acceptable, so beyond `MaxRetryDelay` the client gives up immediately and puts the remaining wait on `LogDuckException.RetryAfter`, letting you queue the event instead of losing it.
 
@@ -116,7 +122,21 @@ builder.Services.AddLogDuck(options =>
 
 ## Error Handling
 
-By default, errors are logged and methods return `null`. Enable `ThrowOnError` to catch exceptions:
+By default, errors are logged and methods return `null`; this covers invalid input and data that cannot be serialised as well as server and network failures. Enable `ThrowOnError` to get a `LogDuckException` instead. Cancelling the `CancellationToken` you pass always throws `OperationCanceledException`.
+
+`LogDuckException` carries `StatusCode`, `Code` (the server's error code, or `null` when the failure did not come from the server), `RetryAfter` and `ResponseBody`. The message is the server's own when it sends one.
+
+| Status | `Code` | Meaning |
+|--------|--------|---------|
+| 400 | `VALIDATION_ERROR` | The event is invalid; the message says which field |
+| 401 | `AUTHENTICATION_ERROR` | API key missing, invalid, expired or revoked |
+| 403 | `AUTHORIZATION_ERROR` | The project or environment is archived, or the key does not allow this origin |
+| 413 | `PAYLOAD_TOO_LARGE` | Request body over 64 KiB |
+| 429 | `RATE_LIMIT_ERROR` | Too many events this minute; `RetryAfter` says how long to wait |
+| 429 | `EVENT_CAP_EXCEEDED` | The project's monthly event cap is reached; `RetryAfter` is the time to the reset when known, otherwise `null` |
+| 503 | `null` | Network failure or timeout |
+
+Validation failures caught before sending are reported as 400 (413 for an oversized body) with `Code` `null`.
 
 ```csharp
 builder.Services.AddLogDuck(options =>
@@ -133,7 +153,7 @@ try
 }
 catch (LogDuckException ex)
 {
-    if (ex.RetryAfter is { } retryAfter)
+    if (ex.Code == "RATE_LIMIT_ERROR" && ex.RetryAfter is { } retryAfter)
     {
         // Rate limited for longer than the client will wait.
         // Queue it rather than lose it — this queue is yours, not the SDK's.
@@ -156,6 +176,10 @@ The SDK validates events before sending:
 | `SessionId` | Max 256 characters |
 | `Message` | Max 500 characters |
 | `Emoji` | Max 10 characters |
+| `Data` | Max 57,344 bytes as compact UTF-8 JSON |
+| Whole request | Max 65,536 bytes; reported as 413 |
+
+Lengths count UTF-16 code units (`string.Length`), as the server does.
 
 Use `ValidateConfiguration()` to check your setup at startup:
 
@@ -186,7 +210,9 @@ can never claim an origin that is not its own:
 
 | Field | |
 |---|---|
-| `requestip`, `requestagent` | The address and User-Agent the request came from |
+| `sourcetype` | Whether the API key is a server or client key |
+| `requestip`, `requestagent` | The address and User-Agent the request came from (server keys only) |
+| `requestdevice`, `requestbrowser`, `requestuaversion` | Device class, browser family and classifier version (client keys only, in place of the User-Agent) |
 | `requestcountry`, `requestcontinent` | ISO 3166-1 alpha-2, and one of `AF`/`AN`/`AS`/`EU`/`NA`/`OC`/`SA` |
 | `requestregion` | First-level subdivision — state, province or region — by name |
 | `requestcity`, `requestcityid` | City name, and its GeoNames id, which tells Portland, Oregon from Portland, Maine |
@@ -212,7 +238,7 @@ curl -X POST https://api.logduck.com/v1/events \
   -H "X-API-Key: ld_your_api_key" \
   -H "Idempotency-Key: $(uuidgen)" \
   -H "Content-Type: application/json" \
-  -d '{"type":"order.completed","source":"my-service","subject":"Order #1234"}'
+  -d '{"type":"order.completed","source":"my-service","subject":"order_1234","message":"Order #1234 completed"}'
 ```
 
 Full request and response reference: **[logduck.com/docs#api-reference](https://logduck.com/docs#api-reference)**.
@@ -224,14 +250,16 @@ Going direct means you take on what the SDK handles: generating a valid `Idempot
 ```bash
 dotnet build
 dotnet test
-dotnet pack -c Release
+dotnet pack LogDuck/LogDuck.csproj -c Release
 ```
+
+The tests run on .NET 10, and on .NET 11 as well when the 11 SDK is installed.
 
 Releases are published by CI. Bump `<Version>` in `LogDuck/LogDuck.csproj`,
 commit, then tag that commit:
 
 ```bash
-git tag v2.1.0 && git push origin v2.1.0
+git tag vX.Y.Z && git push origin vX.Y.Z
 ```
 
 `publish.yml` refuses the release if the tag and the csproj disagree, or if that
