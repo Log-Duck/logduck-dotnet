@@ -14,11 +14,20 @@ public class LogDuckException : Exception
     public string? ResponseBody { get; }
 
     /// <summary>
-    /// How long the server asked the caller to wait before retrying, from the Retry-After header.
-    /// Set on rate-limit (429) failures; null otherwise. Use it to queue or back off rather than
-    /// dropping the event.
+    /// How long to wait before sending again. On a rate limit (429) it is the server's Retry-After,
+    /// or 60 seconds when the header is missing; use it to queue the event rather than drop it.
+    /// On <c>EVENT_CAP_EXCEEDED</c> it is the time until the billing cycle resets when the server
+    /// sent one, and null when it did not. Null on every other failure.
     /// </summary>
     public TimeSpan? RetryAfter { get; init; }
+
+    /// <summary>
+    /// The server's error code, e.g. <c>VALIDATION_ERROR</c>, <c>RATE_LIMIT_ERROR</c> or
+    /// <c>EVENT_CAP_EXCEEDED</c>. Null when the failure did not come from a server response with
+    /// a code: client-side validation, network failures and timeouts, or a body that is not
+    /// LogDuck's error JSON.
+    /// </summary>
+    public string? Code { get; init; }
 
     /// <summary>
     /// Creates a new LogDuckException.

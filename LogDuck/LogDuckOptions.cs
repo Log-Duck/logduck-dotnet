@@ -17,8 +17,15 @@ public class LogDuckOptions
     public string Source { get; set; } = string.Empty;
 
     /// <summary>
+    /// The API's base URL. Default is https://api.logduck.com. Change it only to reach a different
+    /// LogDuck deployment; the client appends <c>/v1/events</c>.
+    /// </summary>
+    public string BaseUrl { get; set; } = "https://api.logduck.com";
+
+    /// <summary>
     /// When false (default), errors are logged via ILogger and methods return null.
-    /// When true, errors throw LogDuckException.
+    /// When true, errors throw LogDuckException. Either way, cancelling the caller's token throws
+    /// OperationCanceledException.
     /// </summary>
     public bool ThrowOnError { get; set; } = false;
 
@@ -31,8 +38,8 @@ public class LogDuckOptions
     public bool RetryEnabled { get; set; } = true;
 
     /// <summary>
-    /// Longest the client will wait before retrying a rate-limited (429) request. Default is 10
-    /// seconds.
+    /// Longest the client will wait before retrying a rate-limited (429) request, and the time a
+    /// send may run beyond <see cref="Timeout"/> in total. Default is 10 seconds.
     /// <para>
     /// The server rate-limits per API key in fixed one-minute windows, so its Retry-After can be up
     /// to 60 seconds. Blocking a caller that long is rarely acceptable, so when Retry-After exceeds
@@ -44,7 +51,13 @@ public class LogDuckOptions
     public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// HTTP request timeout. Default is 30 seconds.
+    /// Time limit for one attempt. Default is 30 seconds.
+    /// <para>
+    /// A whole send, the retry and the wait before it included, never takes longer than
+    /// <c>Timeout + MaxRetryDelay</c> (40 seconds with the defaults): each attempt is limited to
+    /// Timeout and to what is left of that total, and a retry is made only if its wait ends
+    /// before the total runs out. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> removes both limits.
+    /// </para>
     /// </summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(30);
 }

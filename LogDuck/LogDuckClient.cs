@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
-using System.Net.Http.Json;
+using System.Net.Http.Headers;
 using System.Reflection;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
@@ -14,20 +16,41 @@ namespace LogDuck;
 /// </summary>
 public class LogDuckClient : ILogDuckClient
 {
+    /// <summary>The server's limit on <c>data</c>, as compact UTF-8 JSON.</summary>
+    internal const int MaxDataBytes = 56 * 1024;
+
+    /// <summary>The server's limit on a whole request body; anything larger is answered 413.</summary>
+    internal const int MaxBodyBytes = 64 * 1024;
+
+    /// <summary>The error code the server sends with a 429 when the project's monthly cap is reached.</summary>
+    internal const string EventCapExceeded = "EVENT_CAP_EXCEEDED";
+
+    private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(1);
+
     private readonly HttpClient _httpClient;
     private readonly LogDuckOptions _options;
     private readonly ILogger<LogDuckClient>? _logger;
     private readonly string _userAgent;
+    private readonly Uri? _eventsUri;
 
+    // The relaxed encoder writes non-ASCII text as UTF-8 rather than \uXXXX escapes. The body is
+    // never embedded in HTML, and the escapes would inflate it up to sixfold against a server
+    // that caps it in bytes, so the size checked here is close to the size the server measures.
+    // It still escapes characters outside the BMP (most emoji), so it can only overcount.
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
     /// <summary>
     /// Creates a new LogDuckClient instance.
     /// </summary>
+    /// <remarks>
+    /// The HttpClient is used as it is: the URL, timeout and headers are set on each request, never
+    /// on the client, so one HttpClient can be shared with other code or with other LogDuck clients.
+    /// </remarks>
     public LogDuckClient(
         HttpClient httpClient,
         IOptions<LogDuckOptions> options,
@@ -39,17 +62,16 @@ public class LogDuckClient : ILogDuckClient
 
         var version = Assembly.GetExecutingAssembly().GetName().Version;
         _userAgent = $"LogDuck-DotNet/{version?.Major}.{version?.Minor}.{version?.Build}";
-
-        _httpClient.BaseAddress = new Uri("https://api.logduck.com");
-        _httpClient.Timeout = _options.Timeout;
-        _httpClient.DefaultRequestHeaders.Add("X-API-Key", _options.ApiKey);
-        _httpClient.DefaultRequestHeaders.Add("User-Agent", _userAgent);
+        _eventsUri = ResolveEventsUri(_options.BaseUrl);
 
         if (string.IsNullOrEmpty(_options.ApiKey))
             LogWarning("LogDuck API key is not configured - all requests will fail");
 
         if (string.IsNullOrEmpty(_options.Source))
             LogWarning("LogDuck Source is not configured - all requests will fail");
+
+        if (_eventsUri is null)
+            LogWarning($"LogDuck BaseUrl '{_options.BaseUrl}' is not an absolute http(s) URL - all requests will fail");
     }
 
     /// <inheritdoc />
@@ -79,28 +101,70 @@ public class LogDuckClient : ILogDuckClient
             isValid = false;
         }
 
+        if (_eventsUri is null)
+        {
+            LogWarning("LogDuck validation failed: BaseUrl is not an absolute http(s) URL");
+            isValid = false;
+        }
+
         return isValid;
     }
 
     /// <inheritdoc />
     public async Task<LogDuckResponse?> SendEventAsync(LogDuckEvent logEvent, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var (body, problem) = Prepare(logEvent);
+        if (problem != null)
+            return Fail(problem);
+
+        return await SendWithRetryAsync(_eventsUri!, body!, Guid.NewGuid().ToString(), cancellationToken);
+    }
+
+    /// <summary>
+    /// Validates and serialises the event. Every problem with the input, a serialiser failure
+    /// included, comes back as an error rather than an exception, so it takes the same path as a
+    /// server refusal and honours ThrowOnError.
+    /// </summary>
+    private (byte[]? Body, LogDuckException? Problem) Prepare(LogDuckEvent? logEvent)
+    {
+        if (logEvent is null)
+            return Invalid("Event is required");
+
         var validationError = ValidateEvent(logEvent);
         if (validationError != null)
-        {
-            var exception = new LogDuckException(validationError, HttpStatusCode.BadRequest);
-            if (_options.ThrowOnError)
-                throw exception;
+            return Invalid(validationError);
 
-            LogWarning($"LogDuck validation failed: {validationError}");
-            return null;
+        try
+        {
+            if (logEvent.Data is { } data)
+            {
+                var dataBytes = JsonSerializer.SerializeToUtf8Bytes(data, JsonOptions).Length;
+                if (dataBytes > MaxDataBytes)
+                    return Invalid($"Data is {dataBytes} bytes as JSON; the limit is {MaxDataBytes}");
+            }
+
+            var body = JsonSerializer.SerializeToUtf8Bytes(BuildPayload(logEvent), JsonOptions);
+            if (body.Length > MaxBodyBytes)
+            {
+                return (null, new LogDuckException(
+                    $"Event is {body.Length} bytes as JSON; the limit is {MaxBodyBytes}",
+                    HttpStatusCode.RequestEntityTooLarge));
+            }
+
+            return (body, null);
+        }
+        catch (Exception ex)
+        {
+            // Data holds arbitrary caller objects: a cycle, an unsupported type or a throwing
+            // getter all land here.
+            return (null, new LogDuckException(
+                $"Data could not be serialised as JSON: {ex.Message}", HttpStatusCode.BadRequest, null, ex));
         }
 
-        var idempotencyKey = Guid.NewGuid().ToString();
-        var payload = BuildPayload(logEvent);
-
-        var result = await SendWithRetryAsync(payload, idempotencyKey, cancellationToken);
-        return result;
+        static (byte[]?, LogDuckException?) Invalid(string message) =>
+            (null, new LogDuckException(message, HttpStatusCode.BadRequest));
     }
 
     private string? ValidateEvent(LogDuckEvent logEvent)
@@ -113,6 +177,8 @@ public class LogDuckClient : ILogDuckClient
             return "Source is not configured";
         if (_options.Source.Length > 200)
             return "Source exceeds 200 characters";
+        if (_eventsUri is null)
+            return "BaseUrl is not an absolute http(s) URL";
         if (logEvent.Subject?.Length > 500)
             return "Subject exceeds 500 characters";
         if (logEvent.SessionId?.Length > 256)
@@ -140,149 +206,221 @@ public class LogDuckClient : ILogDuckClient
         };
     }
 
+    /// <summary>
+    /// Sends with at most one retry, inside a total budget of Timeout + MaxRetryDelay. Each
+    /// attempt is limited to Timeout and to what is left of the budget; a retry happens only when
+    /// its wait ends before the budget does.
+    /// </summary>
     private async Task<LogDuckResponse?> SendWithRetryAsync(
-        EventPayload payload, string idempotencyKey, CancellationToken cancellationToken)
+        Uri uri, byte[] body, string idempotencyKey, CancellationToken cancellationToken)
     {
         var maxAttempts = _options.RetryEnabled ? 2 : 1;
+        var attemptTimeout = AsLimit(_options.Timeout);
+        var budget = attemptTimeout is { } t ? t + Max(_options.MaxRetryDelay, TimeSpan.Zero) : (TimeSpan?)null;
+        var started = Stopwatch.GetTimestamp();
 
-        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        // A wait fits when it ends before the budget does, leaving the next attempt some time.
+        bool Fits(TimeSpan wait) =>
+            budget is not { } total || Stopwatch.GetElapsedTime(started) + wait < total;
+
+        using var deadline = new CancellationTokenSource();
+        if (budget is { } b && AsLimit(b) is { } limit)
+            deadline.CancelAfter(limit);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+
+        for (var attempt = 1; ; attempt++)
         {
-            try
+            var outcome = await AttemptAsync(uri, body, idempotencyKey, attemptTimeout, linked.Token, cancellationToken);
+            var canRetry = attempt < maxAttempts;
+
+            if (outcome.Unexpected is { } unexpected)
+                return Fail(new LogDuckException(unexpected.Message, HttpStatusCode.InternalServerError, null, unexpected));
+
+            if (outcome.Transport is { } transport)
             {
-                using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/events");
-                request.Content = JsonContent.Create(payload, options: JsonOptions);
-                request.Headers.Add("Idempotency-Key", idempotencyKey);
-
-                using var response = await _httpClient.SendAsync(request, cancellationToken);
-                var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-
-                if (response.IsSuccessStatusCode)
+                var reason = transport is OperationCanceledException ? "Request timed out" : transport.Message;
+                if (canRetry && Fits(TransientRetryDelay))
                 {
-                    var result = JsonSerializer.Deserialize<LogDuckResponse>(responseBody, JsonOptions);
-                    if (result is null)
-                    {
-                        var ex = new LogDuckException("Failed to deserialize response", response.StatusCode, responseBody);
-                        if (_options.ThrowOnError) throw ex;
-                        LogWarning("LogDuck event failed: Failed to deserialize response", ex);
-                        return null;
-                    }
-                    return result;
-                }
-
-                // 429 = rate limited. Retryable, unlike other 4xx: the server tells us when the
-                // current window resets, and the same Idempotency-Key makes the retry safe.
-                if ((int)response.StatusCode == 429)
-                {
-                    var retryAfter = GetRetryAfter(response);
-
-                    if (attempt < maxAttempts && retryAfter <= _options.MaxRetryDelay)
-                    {
-                        LogWarning($"LogDuck rate limited, retrying in {retryAfter.TotalSeconds:0.#}s...");
-                        await Task.Delay(retryAfter, cancellationToken);
-                        continue;
-                    }
-
-                    // Either out of attempts, or the wait is longer than the caller should be
-                    // blocked for. Surface RetryAfter so the app can queue the event rather than
-                    // silently lose it.
-                    var rateLimitEx = new LogDuckException(
-                        $"Rate limit exceeded. Retry after {retryAfter.TotalSeconds:0.#}s.",
-                        response.StatusCode, responseBody)
-                    {
-                        RetryAfter = retryAfter
-                    };
-                    if (_options.ThrowOnError) throw rateLimitEx;
-                    LogWarning($"LogDuck event dropped: rate limit exceeded, retry after {retryAfter.TotalSeconds:0.#}s", rateLimitEx);
-                    return null;
-                }
-
-                // Other 4xx = client error, don't retry
-                if ((int)response.StatusCode >= 400 && (int)response.StatusCode < 500)
-                {
-                    var message = response.StatusCode switch
-                    {
-                        HttpStatusCode.Unauthorized => "Invalid API key",
-                        HttpStatusCode.Forbidden => "API key expired or unauthorized",
-                        HttpStatusCode.BadRequest => "Validation error",
-                        _ => $"Request failed with status {(int)response.StatusCode}"
-                    };
-
-                    var ex = new LogDuckException(message, response.StatusCode, responseBody);
-                    if (_options.ThrowOnError) throw ex;
-                    LogWarning($"LogDuck event failed: {message}", ex);
-                    return null;
-                }
-
-                // 5xx = server error, retry if we have attempts left
-                if (attempt < maxAttempts)
-                {
-                    LogWarning($"LogDuck request failed with status {(int)response.StatusCode}, retrying...");
-                    await Task.Delay(1000, cancellationToken);
+                    LogWarning($"LogDuck request failed ({reason}), retrying...");
+                    await Task.Delay(TransientRetryDelay, cancellationToken);
                     continue;
                 }
 
-                var finalEx = new LogDuckException(
-                    $"Request failed with status {(int)response.StatusCode} after {maxAttempts} attempts",
-                    response.StatusCode, responseBody);
-                if (_options.ThrowOnError) throw finalEx;
-                LogWarning($"LogDuck event failed after {maxAttempts} attempts", finalEx);
-                return null;
+                return Fail(new LogDuckException(
+                    $"{reason} (after {Attempts(attempt)})", HttpStatusCode.ServiceUnavailable, null, transport));
             }
-            catch (LogDuckException)
+
+            var status = outcome.Status;
+            var responseBody = outcome.Body;
+
+            if ((int)status is >= 200 and < 300)
             {
-                throw;
+                LogDuckResponse? result = null;
+                try { result = JsonSerializer.Deserialize<LogDuckResponse>(responseBody, JsonOptions); }
+                catch (JsonException) { }
+
+                return result ?? Fail(new LogDuckException("Failed to deserialize response", status, responseBody));
             }
-            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+
+            var error = ServerError.Parse(responseBody);
+
+            if ((int)status == 429)
             {
-                if (attempt < maxAttempts)
+                // The monthly cap clears only when the billing cycle does: no retry, no wait, and
+                // no invented Retry-After when the server sent none.
+                if (error.Code == EventCapExceeded)
                 {
-                    LogWarning($"LogDuck request failed ({ex.GetType().Name}), retrying...");
-                    await Task.Delay(1000, cancellationToken);
+                    return Fail(new LogDuckException(EventCapMessage(error.ResetsAt, outcome.RetryAfter), status, responseBody)
+                    {
+                        Code = error.Code,
+                        RetryAfter = outcome.RetryAfter
+                    });
+                }
+
+                // The rate limiter runs in fixed one-minute windows, so a missing header can't
+                // mean more than a full one; retrying at once would add load to a server that just
+                // asked us to back off.
+                var retryAfter = outcome.RetryAfter ?? TimeSpan.FromSeconds(60);
+                if (canRetry && retryAfter <= _options.MaxRetryDelay && Fits(retryAfter))
+                {
+                    LogWarning($"LogDuck rate limited, retrying in {retryAfter.TotalSeconds:0.#}s...");
+                    await Task.Delay(retryAfter, cancellationToken);
                     continue;
                 }
 
-                var finalEx = new LogDuckException(
-                    $"{ex.Message} (after {maxAttempts} attempts)", HttpStatusCode.ServiceUnavailable, null, ex);
-                if (_options.ThrowOnError) throw finalEx;
-                LogWarning($"LogDuck event failed after {maxAttempts} attempts: {ex.Message}", finalEx);
-                return null;
+                // Out of attempts, or the wait is longer than the caller should be blocked for.
+                // RetryAfter lets the app queue the event rather than lose it.
+                return Fail(new LogDuckException(
+                    $"{error.Message ?? "Rate limit exceeded"}. Retry after {retryAfter.TotalSeconds:0.#}s.",
+                    status, responseBody)
+                {
+                    Code = error.Code,
+                    RetryAfter = retryAfter
+                });
             }
-            catch (Exception ex)
+
+            // Any other 4xx fails identically the second time.
+            if ((int)status is >= 400 and < 500)
             {
-                var wrappedEx = new LogDuckException(ex.Message, HttpStatusCode.InternalServerError, null, ex);
-                if (_options.ThrowOnError) throw wrappedEx;
-                LogWarning($"LogDuck event failed: {ex.Message}", wrappedEx);
-                return null;
+                var message = error.Message ?? status switch
+                {
+                    HttpStatusCode.Unauthorized => "API key missing, invalid, expired or revoked",
+                    HttpStatusCode.Forbidden => "Refused: the project or environment is archived, or this key does not allow this origin",
+                    HttpStatusCode.BadRequest => "Validation error",
+                    HttpStatusCode.RequestEntityTooLarge => "Payload too large",
+                    _ => $"Request failed with status {(int)status}"
+                };
+                return Fail(new LogDuckException(message, status, responseBody) { Code = error.Code });
             }
+
+            if (canRetry && Fits(TransientRetryDelay))
+            {
+                LogWarning($"LogDuck request failed with status {(int)status}, retrying...");
+                await Task.Delay(TransientRetryDelay, cancellationToken);
+                continue;
+            }
+
+            return Fail(new LogDuckException(
+                $"Request failed with status {(int)status} after {Attempts(attempt)}", status, responseBody)
+            {
+                Code = error.Code
+            });
         }
+    }
 
+    private async Task<AttemptOutcome> AttemptAsync(
+        Uri uri, byte[] body, string idempotencyKey, TimeSpan? attemptTimeout,
+        CancellationToken sendToken, CancellationToken callerToken)
+    {
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(sendToken);
+        if (attemptTimeout is { } timeout)
+            attempt.CancelAfter(timeout);
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, uri);
+            request.Content = new ByteArrayContent(body);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+            // Per request, never on DefaultRequestHeaders: those belong to whoever owns the
+            // HttpClient, and a second client on the same one would append a second key.
+            request.Headers.TryAddWithoutValidation("X-API-Key", _options.ApiKey);
+            request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
+            request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
+
+            using var response = await _httpClient.SendAsync(request, attempt.Token);
+            var responseBody = await response.Content.ReadAsStringAsync(attempt.Token);
+            return new AttemptOutcome(response.StatusCode, responseBody, GetRetryAfter(response), null, null);
+        }
+        catch (OperationCanceledException ex) when (callerToken.IsCancellationRequested)
+        {
+            // The caller's own cancellation is not a failure to report: it propagates as itself.
+            throw new OperationCanceledException(ex.Message, ex, callerToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        {
+            return new AttemptOutcome(default, string.Empty, null, ex, null);
+        }
+        catch (Exception ex)
+        {
+            return new AttemptOutcome(default, string.Empty, null, null, ex);
+        }
+    }
+
+    private LogDuckResponse? Fail(LogDuckException exception)
+    {
+        if (_options.ThrowOnError)
+            throw exception;
+
+        LogWarning($"LogDuck event failed: {exception.Message}", exception);
         return null;
     }
 
-    /// <summary>
-    /// How long the server asked us to wait, from the Retry-After header. Handles both forms the
-    /// spec allows: delta-seconds and an HTTP-date.
-    /// </summary>
-    private static TimeSpan GetRetryAfter(HttpResponseMessage response)
+    private static string EventCapMessage(string? resetsAt, TimeSpan? retryAfter)
     {
-        // The server rate-limits in fixed one-minute windows, so a missing or unparseable header
-        // can't be worse than a full window. Assume the maximum rather than retrying immediately
-        // and adding load to a server that just told us to back off.
-        var fallback = TimeSpan.FromSeconds(60);
+        var when = resetsAt
+            ?? (retryAfter is { } wait
+                ? (DateTimeOffset.UtcNow + wait).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture)
+                : null);
+        return when is null
+            ? "Monthly event cap reached for this project; it resets with the billing cycle"
+            : $"Monthly event cap reached for this project; resets at {when}";
+    }
 
+    private static string Attempts(int count) => count == 1 ? "1 attempt" : $"{count} attempts";
+
+    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
+
+    /// <summary>A usable timer length, or null for none (infinite, non-positive, or too long for a timer).</summary>
+    private static TimeSpan? AsLimit(TimeSpan value) =>
+        value > TimeSpan.Zero && value.TotalMilliseconds < int.MaxValue ? value : null;
+
+    private static Uri? ResolveEventsUri(string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(baseUrl))
+            return null;
+        return Uri.TryCreate($"{baseUrl.TrimEnd('/')}/v1/events", UriKind.Absolute, out var uri)
+               && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+            ? uri
+            : null;
+    }
+
+    /// <summary>
+    /// How long the server asked us to wait, from the Retry-After header, or null when it sent
+    /// none. Handles both forms the spec allows: delta-seconds and an HTTP-date.
+    /// </summary>
+    private static TimeSpan? GetRetryAfter(HttpResponseMessage response)
+    {
         var header = response.Headers.RetryAfter;
-        if (header is null) return fallback;
-
-        if (header.Delta is { } delta)
+        if (header?.Delta is { } delta)
             return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
 
-        if (header.Date is { } date)
+        if (header?.Date is { } date)
         {
             var wait = date - DateTimeOffset.UtcNow;
             return wait > TimeSpan.Zero ? wait : TimeSpan.Zero;
         }
 
-        return fallback;
+        return null;
     }
 
     private void LogWarning(string message, Exception? exception = null)
@@ -299,6 +437,44 @@ public class LogDuckClient : ILogDuckClient
             Debug.WriteLine($"[LogDuck Warning] {message}");
             if (exception != null)
                 Debug.WriteLine($"[LogDuck Exception] {exception}");
+        }
+    }
+
+    private readonly record struct AttemptOutcome(
+        HttpStatusCode Status, string Body, TimeSpan? RetryAfter, Exception? Transport, Exception? Unexpected);
+
+    /// <summary>
+    /// The server's error body, <c>{"error":{"code","message","details"}}</c>. Anything else,
+    /// including a body that is not JSON (a proxy's HTML page), yields no fields.
+    /// </summary>
+    private readonly record struct ServerError(string? Code, string? Message, string? ResetsAt)
+    {
+        public static ServerError Parse(string body)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.ValueKind != JsonValueKind.Object
+                    || !doc.RootElement.TryGetProperty("error", out var error)
+                    || error.ValueKind != JsonValueKind.Object)
+                    return default;
+
+                string? resetsAt = null;
+                if (error.TryGetProperty("details", out var details) && details.ValueKind == JsonValueKind.Object)
+                    resetsAt = Text(details, "resetsAt");
+
+                return new ServerError(Text(error, "code"), Text(error, "message"), resetsAt);
+            }
+            catch (JsonException)
+            {
+                return default;
+            }
+
+            static string? Text(JsonElement element, string name) =>
+                element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(value.GetString())
+                    ? value.GetString()
+                    : null;
         }
     }
 
