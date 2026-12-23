@@ -58,6 +58,11 @@ public class LogDuckOptions
     /// Timeout and to what is left of that total, and a retry is made only if its wait ends
     /// before the total runs out. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> removes both limits.
     /// </para>
+    /// <para>
+    /// The HttpClient's own <see cref="HttpClient.Timeout"/> applies as well. <c>AddLogDuck</c> turns
+    /// it off on the client it registers; an HttpClient you pass in yourself keeps its own (100
+    /// seconds unless set), and the client logs a warning when that is shorter than this.
+    /// </para>
     /// </summary>
     public TimeSpan Timeout { get; set; } = TimeSpan.FromSeconds(30);
 }

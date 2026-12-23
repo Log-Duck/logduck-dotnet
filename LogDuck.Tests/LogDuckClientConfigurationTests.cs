@@ -137,6 +137,57 @@ public class LogDuckClientConfigurationTests
     }
 
     #endregion
+
+    #region HttpClient.Timeout
+
+    // The factory's default HttpClient.Timeout is 100 seconds, which silently capped a longer or
+    // infinite LogDuckOptions.Timeout.
+    [Fact]
+    public void AddLogDuck_RegistersAnHttpClientWithoutItsOwnTimeout()
+    {
+        var services = new ServiceCollection();
+        services.AddLogDuck(o =>
+        {
+            o.ApiKey = "ld_test_key";
+            o.Source = "test-service";
+        });
+        using var provider = services.BuildServiceProvider();
+
+        var factory = provider.GetRequiredService<IHttpClientFactory>();
+
+        Assert.Equal(Timeout.InfiniteTimeSpan, factory.CreateClient(nameof(ILogDuckClient)).Timeout);
+        Assert.IsType<LogDuckClient>(provider.GetRequiredService<ILogDuckClient>());
+    }
+
+    [Fact]
+    public void ShorterHttpClientTimeout_IsReportedNotSilent()
+    {
+        var logger = new CapturingLogger();
+        var http = new HttpClient(DelegateHandler.Respond(HttpStatusCode.OK, Success)) { Timeout = TimeSpan.FromSeconds(1) };
+
+        var client = new LogDuckClient(http, Options.Create(new LogDuckOptions
+        {
+            ApiKey = "ld_test_key",
+            Source = "test-service",
+            Timeout = Timeout.InfiniteTimeSpan
+        }), logger);
+
+        Assert.Contains(logger.Messages, m => m.Contains("HttpClient.Timeout"));
+        Assert.True(client.ValidateConfiguration());
+    }
+
+    [Fact]
+    public void LongerHttpClientTimeout_IsNotReported()
+    {
+        var logger = new CapturingLogger();
+        var http = new HttpClient(DelegateHandler.Respond(HttpStatusCode.OK, Success)); // 100 s
+
+        _ = new LogDuckClient(http, Options.Create(new LogDuckOptions { ApiKey = "ld_test_key", Source = "test-service" }), logger);
+
+        Assert.DoesNotContain(logger.Messages, m => m.Contains("HttpClient.Timeout"));
+    }
+
+    #endregion
 }
 
 internal sealed class CapturingLogger : ILogger<LogDuckClient>

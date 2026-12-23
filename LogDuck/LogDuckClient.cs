@@ -54,6 +54,8 @@ public class LogDuckClient : ILogDuckClient
     /// <remarks>
     /// The HttpClient is used as it is: the URL, timeout and headers are set on each request, never
     /// on the client, so one HttpClient can be shared with other code or with other LogDuck clients.
+    /// Its own <see cref="HttpClient.Timeout"/> still applies, so give it one no shorter than
+    /// <see cref="LogDuckOptions.Timeout"/>; <c>AddLogDuck</c> does that for the client it registers.
     /// </remarks>
     public LogDuckClient(
         HttpClient httpClient,
@@ -78,6 +80,9 @@ public class LogDuckClient : ILogDuckClient
 
         if (_eventsUri is null)
             LogWarning($"LogDuck {BaseUrlInvalid} - all requests will fail");
+
+        if (HttpClientTimeoutProblem() is { } timeoutProblem)
+            LogWarning($"LogDuck {timeoutProblem}");
     }
 
     /// <inheritdoc />
@@ -113,6 +118,10 @@ public class LogDuckClient : ILogDuckClient
             isValid = false;
         }
 
+        // Not invalid, since the send still works, but it is cut short sooner than configured.
+        if (HttpClientTimeoutProblem() is { } timeoutProblem)
+            LogWarning($"LogDuck {timeoutProblem}");
+
         return isValid;
     }
 
@@ -126,6 +135,21 @@ public class LogDuckClient : ILogDuckClient
         if (_apiKey.Any(char.IsControl))
             return ApiKeyInvalid;
         return null;
+    }
+
+    /// <summary>
+    /// HttpClient.Timeout applies to every request on top of Options.Timeout, and the client
+    /// cannot override it per request, so a shorter one would silently cap the configured limit.
+    /// </summary>
+    private string? HttpClientTimeoutProblem()
+    {
+        var httpTimeout = AsLimit(_httpClient.Timeout);
+        if (httpTimeout is not { } limit)
+            return null;
+        if (AsLimit(_options.Timeout) is { } configured && configured <= limit)
+            return null;
+        return $"HttpClient.Timeout ({limit.TotalSeconds:0.#}s) is shorter than LogDuckOptions.Timeout and caps every attempt; " +
+               "set the HttpClient's Timeout to Timeout.InfiniteTimeSpan";
     }
 
     /// <inheritdoc />

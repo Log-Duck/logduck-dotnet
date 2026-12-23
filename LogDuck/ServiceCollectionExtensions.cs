@@ -14,7 +14,7 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddLogDuck(this IServiceCollection services, IConfiguration configuration)
     {
         services.Configure<LogDuckOptions>(configuration.GetSection("LogDuck"));
-        services.AddHttpClient<ILogDuckClient, LogDuckClient>();
+        AddClient(services);
         return services;
     }
 
@@ -24,7 +24,12 @@ public static class ServiceCollectionExtensions
     public static IServiceCollection AddLogDuck(this IServiceCollection services, Action<LogDuckOptions> configure)
     {
         services.Configure(configure);
-        services.AddHttpClient<ILogDuckClient, LogDuckClient>();
+        AddClient(services);
         return services;
     }
+
+    // The typed client is the SDK's own, so its HttpClient.Timeout (100 seconds by default) is
+    // switched off: LogDuckOptions.Timeout and the send's total budget are the limits that apply.
+    private static void AddClient(IServiceCollection services) =>
+        services.AddHttpClient<ILogDuckClient, LogDuckClient>(http => http.Timeout = Timeout.InfiniteTimeSpan);
 }
