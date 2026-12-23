@@ -93,6 +93,50 @@ public class LogDuckClientConfigurationTests
     }
 
     #endregion
+
+    #region BaseUrl
+
+    [Theory]
+    [InlineData("http://localhost:5001", "http://localhost:5001/v1/events")]
+    [InlineData("http://127.0.0.1:5001", "http://127.0.0.1:5001/v1/events")]
+    [InlineData("http://[::1]:5001", "http://[::1]:5001/v1/events")]
+    [InlineData("https://api.logduck.com", "https://api.logduck.com/v1/events")]
+    public async Task BaseUrl_HttpsOrLoopbackHttp_IsUsed(string baseUrl, string expected)
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var client = CreateClient(handler, o => o.BaseUrl = baseUrl);
+
+        Assert.True(client.ValidateConfiguration());
+        await client.SendEventAsync(Event());
+
+        Assert.Equal(expected, handler.Requests[0].RequestUri!.ToString());
+    }
+
+    // Plain http to anywhere else puts the API key on the wire unencrypted.
+    [Theory]
+    [InlineData("http://api.logduck.com")]
+    [InlineData("http://192.168.1.10:5001")]
+    [InlineData("http://localhost.example.com")]
+    [InlineData("https://")]
+    [InlineData("/relative/path")]
+    public async Task BaseUrl_PlainHttpToARemoteHostOrNoHost_IsInvalid(string baseUrl)
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var client = CreateClient(handler, o =>
+        {
+            o.BaseUrl = baseUrl;
+            o.ThrowOnError = true;
+        });
+
+        Assert.False(client.ValidateConfiguration());
+        var ex = await Assert.ThrowsAsync<LogDuckException>(() => client.SendEventAsync(Event()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        Assert.Contains("BaseUrl", ex.Message);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    #endregion
 }
 
 internal sealed class CapturingLogger : ILogger<LogDuckClient>

@@ -28,6 +28,7 @@ public class LogDuckClient : ILogDuckClient
     private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(1);
 
     private const string ApiKeyInvalid = "API key is invalid: it contains a control character";
+    private const string BaseUrlInvalid = "BaseUrl must be an absolute https URL (plain http only for localhost)";
 
     private readonly HttpClient _httpClient;
     private readonly LogDuckOptions _options;
@@ -76,7 +77,7 @@ public class LogDuckClient : ILogDuckClient
             LogWarning("LogDuck Source is not configured - all requests will fail");
 
         if (_eventsUri is null)
-            LogWarning($"LogDuck BaseUrl '{_options.BaseUrl}' is not an absolute http(s) URL - all requests will fail");
+            LogWarning($"LogDuck {BaseUrlInvalid} - all requests will fail");
     }
 
     /// <inheritdoc />
@@ -108,7 +109,7 @@ public class LogDuckClient : ILogDuckClient
 
         if (_eventsUri is null)
         {
-            LogWarning("LogDuck validation failed: BaseUrl is not an absolute http(s) URL");
+            LogWarning($"LogDuck validation failed: {BaseUrlInvalid}");
             isValid = false;
         }
 
@@ -197,7 +198,7 @@ public class LogDuckClient : ILogDuckClient
         if (_options.Source.Length > 200)
             return "Source exceeds 200 characters";
         if (_eventsUri is null)
-            return "BaseUrl is not an absolute http(s) URL";
+            return BaseUrlInvalid;
         if (logEvent.Subject?.Length > 500)
             return "Subject exceeds 500 characters";
         if (logEvent.SessionId?.Length > 256)
@@ -413,12 +414,20 @@ public class LogDuckClient : ILogDuckClient
     private static TimeSpan? AsLimit(TimeSpan value) =>
         value > TimeSpan.Zero && value.TotalMilliseconds < int.MaxValue ? value : null;
 
+    /// <summary>
+    /// The events endpoint, or null when BaseUrl is not an absolute https URL with a host. Plain
+    /// http would put the API key on the wire unencrypted, so it is allowed for loopback only.
+    /// </summary>
     private static Uri? ResolveEventsUri(string? baseUrl)
     {
-        if (string.IsNullOrWhiteSpace(baseUrl))
+        if (string.IsNullOrWhiteSpace(baseUrl)
+            || !Uri.TryCreate($"{baseUrl.Trim().TrimEnd('/')}/v1/events", UriKind.Absolute, out var uri)
+            || string.IsNullOrEmpty(uri.Host))
             return null;
-        return Uri.TryCreate($"{baseUrl.TrimEnd('/')}/v1/events", UriKind.Absolute, out var uri)
-               && (uri.Scheme == Uri.UriSchemeHttps || uri.Scheme == Uri.UriSchemeHttp)
+
+        if (uri.Scheme == Uri.UriSchemeHttps)
+            return uri;
+        return uri.Scheme == Uri.UriSchemeHttp && uri.Host.ToLowerInvariant() is "localhost" or "127.0.0.1" or "[::1]"
             ? uri
             : null;
     }
