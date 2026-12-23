@@ -159,6 +159,43 @@ public class LogDuckClientConfigurationTests
         Assert.IsType<LogDuckClient>(provider.GetRequiredService<ILogDuckClient>());
     }
 
+    // Following a redirect would hand X-API-Key to wherever it points.
+    [Fact]
+    public async Task AddLogDuck_DoesNotFollowRedirects()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        var requests = 0;
+        var server = Task.Run(async () =>
+        {
+            while (true)
+            {
+                using var connection = await listener.AcceptTcpClientAsync();
+                var stream = connection.GetStream();
+                _ = await stream.ReadAsync(new byte[65536]);
+                requests++;
+                await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(
+                    $"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+            }
+        });
+        var services = new ServiceCollection();
+        services.AddLogDuck(o =>
+        {
+            o.ApiKey = "ld_test_key";
+            o.Source = "test-service";
+            o.BaseUrl = $"http://127.0.0.1:{port}";
+            o.ThrowOnError = true;
+        });
+        using var provider = services.BuildServiceProvider();
+
+        var ex = await Assert.ThrowsAsync<LogDuckException>(
+            () => provider.GetRequiredService<ILogDuckClient>().SendEventAsync(Event()));
+
+        Assert.Equal(HttpStatusCode.TemporaryRedirect, ex.StatusCode);
+        Assert.Equal(1, requests);
+    }
+
     [Fact]
     public void ShorterHttpClientTimeout_IsReportedNotSilent()
     {

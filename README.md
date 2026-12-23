@@ -86,7 +86,7 @@ public class OrderService
 | `Timeout` | TimeSpan | 30s | Time limit for one attempt |
 | `BaseUrl` | string | `https://api.logduck.com` | API base URL; `/v1/events` is appended. Must be `https`; plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1` |
 
-The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared. That `HttpClient`'s own `Timeout` still applies on top of `Timeout` above: `AddLogDuck` turns it off for the client it registers, and if you construct `LogDuckClient` with an `HttpClient` of your own whose `Timeout` is shorter (100 seconds unless you set it), the client logs a warning.
+The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared. That `HttpClient`'s own `Timeout` still applies on top of `Timeout` above: `AddLogDuck` turns it off for the client it registers, and if you construct `LogDuckClient` with an `HttpClient` of your own whose `Timeout` is shorter (100 seconds unless you set it), the client logs a warning. `AddLogDuck` also turns off redirects, so the API key is never passed on to another address; do the same (`AllowAutoRedirect = false`) on a handler of your own.
 
 ## Retry Behavior
 

@@ -4,7 +4,7 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-23
 
 1.1.0 starts the version line LogDuck launches with. The earlier 2.x and 3.x releases were pre-launch and are being retired from the registry; their history is kept below.
 
@@ -32,6 +32,8 @@ All notable changes to this package are documented here. The format follows
 - `AddLogDuck` registers its `HttpClient` without a `Timeout` of its own, so `Timeout` above
   100 seconds, or infinite, is no longer cut at 100 seconds. A shorter `Timeout` on an `HttpClient`
   you pass in yourself is logged as a warning.
+- `AddLogDuck` registers its `HttpClient` with redirects off, so the API key is never passed on to
+  another address.
 - Microsoft.Extensions.* dependencies start at 10.0.0.
 
 ### Fixed
@@ -69,6 +71,6 @@ All notable changes to this package are documented here. The format follows
 
 2.0.0 and 1.0.0 were published before this repository existed and have no tags here.
 
-[1.1.0]: https://github.com/Log-Duck/logduck-dotnet/compare/v3.0.0...v1.1.0
+[1.1.0]: https://github.com/Log-Duck/logduck-dotnet/releases/tag/v1.1.0
 [3.0.0]: https://github.com/Log-Duck/logduck-dotnet/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/Log-Duck/logduck-dotnet/releases/tag/v2.0.1
