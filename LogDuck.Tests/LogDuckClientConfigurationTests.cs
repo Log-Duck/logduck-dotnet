@@ -188,6 +188,62 @@ public class LogDuckClientConfigurationTests
     }
 
     #endregion
+
+    #region What is retried
+
+    // A 3xx that reaches the client is not transient; it used to be retried like a 5xx.
+    [Theory]
+    [InlineData(HttpStatusCode.MovedPermanently)]
+    [InlineData(HttpStatusCode.TemporaryRedirect)]
+    [InlineData(HttpStatusCode.NotModified)]
+    public async Task Redirect_IsNotRetried(HttpStatusCode status)
+    {
+        var handler = DelegateHandler.Respond(status, "");
+        var client = CreateClient(handler, o => o.ThrowOnError = true);
+
+        var ex = await Assert.ThrowsAsync<LogDuckException>(() => client.SendEventAsync(Event()));
+
+        Assert.Equal(status, ex.StatusCode);
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    // A DelegatingHandler or a streamed read can throw these for a reset connection. They were
+    // reported as a server 500 and not retried.
+    public static TheoryData<Exception> NetworkExceptions() => new()
+    {
+        new IOException("connection reset"),
+        new HttpIOException(HttpRequestError.ResponseEnded, "response ended"),
+        new SocketException((int)SocketError.ConnectionReset)
+    };
+
+    [Theory]
+    [MemberData(nameof(NetworkExceptions))]
+    public async Task NetworkException_IsRetried(Exception exception)
+    {
+        var handler = new ExceptionThenSuccessHandler(exception, Success);
+        var client = CreateClient(handler);
+
+        Assert.NotNull(await client.SendEventAsync(Event()));
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task NetworkException_IsReportedAsANetworkFailure()
+    {
+        var handler = new ExceptionThenSuccessHandler(new IOException("connection reset"), Success);
+        var client = CreateClient(handler, o =>
+        {
+            o.ThrowOnError = true;
+            o.RetryEnabled = false;
+        });
+
+        var ex = await Assert.ThrowsAsync<LogDuckException>(() => client.SendEventAsync(Event()));
+
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.StatusCode);
+        Assert.IsType<IOException>(ex.InnerException);
+    }
+
+    #endregion
 }
 
 internal sealed class CapturingLogger : ILogger<LogDuckClient>

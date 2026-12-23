@@ -343,8 +343,9 @@ public class LogDuckClient : ILogDuckClient
                 });
             }
 
-            // Any other 4xx fails identically the second time.
-            if ((int)status is >= 400 and < 500)
+            // Any other 4xx fails identically the second time, and a 1xx or 3xx that reaches
+            // here (redirects are followed by the handler, when it is allowed to) is not transient.
+            if ((int)status < 500)
             {
                 var message = error.Message ?? status switch
                 {
@@ -400,7 +401,10 @@ public class LogDuckClient : ILogDuckClient
             // The caller's own cancellation is not a failure to report: it propagates as itself.
             throw new OperationCanceledException(ex.Message, ex, callerToken);
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
+        // A DelegatingHandler or a streamed read can surface a reset as IOException (HttpIOException
+        // included) or SocketException rather than HttpRequestException; all are network failures.
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException
+                                       or IOException or System.Net.Sockets.SocketException)
         {
             return new AttemptOutcome(default, string.Empty, null, ex, null);
         }
