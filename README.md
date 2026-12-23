@@ -136,7 +136,7 @@ By default, errors are logged and methods return `null`; this covers invalid inp
 | 429 | `EVENT_CAP_EXCEEDED` | The project's monthly event cap is reached; `RetryAfter` is the time to the reset when known, otherwise `null` |
 | 503 | `null` | Network failure or timeout |
 
-Validation failures caught before sending are reported as 400 (413 for an oversized body) with `Code` `null`. So is invalid configuration — a missing API key or one containing a control character, a missing `Source`, or a `BaseUrl` that is not allowed — which is never sent or retried. Messages and logs never contain the key.
+Validation failures caught before sending are reported as 400 with `Code` `null`, except an oversized body, which is reported as 413 with `Code` `PAYLOAD_TOO_LARGE`, as the server does, so one check handles both. So is invalid configuration — a missing API key or one containing a control character, a missing `Source`, or a `BaseUrl` that is not allowed — which is never sent or retried. Messages and logs never contain the key.
 
 ```csharp
 builder.Services.AddLogDuck(options =>

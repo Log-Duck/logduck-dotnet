@@ -12,6 +12,7 @@ All notable changes to this package are documented here. The format follows
 
 - `LogDuckOptions.BaseUrl` (default `https://api.logduck.com`).
 - `LogDuckException.Code`, the server's error code (e.g. `VALIDATION_ERROR`, `EVENT_CAP_EXCEEDED`).
+  A body refused locally for its size carries `PAYLOAD_TOO_LARGE`, as the server's 413 does.
 - Client-side size limits: `Data` up to 57,344 bytes and the whole request up to 65,536 bytes as UTF-8 JSON.
 
 ### Changed

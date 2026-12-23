@@ -25,6 +25,9 @@ public class LogDuckClient : ILogDuckClient
     /// <summary>The error code the server sends with a 429 when the project's monthly cap is reached.</summary>
     internal const string EventCapExceeded = "EVENT_CAP_EXCEEDED";
 
+    /// <summary>The server's code for an oversized body, also set on the client's own refusal.</summary>
+    internal const string PayloadTooLarge = "PAYLOAD_TOO_LARGE";
+
     private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(1);
 
     private const string ApiKeyInvalid = "API key is invalid: it contains a control character";
@@ -195,7 +198,7 @@ public class LogDuckClient : ILogDuckClient
             {
                 return (null, new LogDuckException(
                     $"Event is {body.Length} bytes as JSON; the limit is {MaxBodyBytes}",
-                    HttpStatusCode.RequestEntityTooLarge));
+                    HttpStatusCode.RequestEntityTooLarge) { Code = PayloadTooLarge });
             }
 
             return (body, null);

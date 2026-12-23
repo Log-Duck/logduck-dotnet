@@ -25,7 +25,8 @@ public class LogDuckException : Exception
     /// The server's error code, e.g. <c>VALIDATION_ERROR</c>, <c>RATE_LIMIT_ERROR</c> or
     /// <c>EVENT_CAP_EXCEEDED</c>. Null when the failure did not come from a server response with
     /// a code: client-side validation, network failures and timeouts, or a body that is not
-    /// LogDuck's error JSON.
+    /// LogDuck's error JSON. The one exception is a body refused locally for its size, which
+    /// carries <c>PAYLOAD_TOO_LARGE</c> as the server's 413 does.
     /// </summary>
     public string? Code { get; init; }
 

@@ -157,6 +157,7 @@ public class LogDuckClientFailureTests
             client.SendEventAsync(new LogDuckEvent { Type = "test.event", Data = DataOfBytes(57_345) }));
 
         Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        Assert.Null(ex.Code);
         Assert.Contains("57344", ex.Message);
         Assert.Equal(0, handler.CallCount);
     }
@@ -202,6 +203,8 @@ public class LogDuckClientFailureTests
         }));
 
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, ex.StatusCode);
+        // The same code the server sends with its 413, so one check covers both.
+        Assert.Equal("PAYLOAD_TOO_LARGE", ex.Code);
         Assert.Contains("65536", ex.Message);
         Assert.Equal(0, handler.CallCount);
     }
