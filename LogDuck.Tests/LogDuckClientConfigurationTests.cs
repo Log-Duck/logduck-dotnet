@@ -1,0 +1,112 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Xunit;
+
+namespace LogDuck.Tests;
+
+/// <summary>
+/// The API key, BaseUrl and HttpClient.Timeout as configured, which responses and exceptions are
+/// retried, and how numbers in data are measured.
+/// </summary>
+public class LogDuckClientConfigurationTests
+{
+    private const string Success = "{\"success\":true,\"eventId\":\"evt_1\",\"time\":\"2026-12-21T10:00:00Z\"}";
+
+    private static LogDuckClient CreateClient(
+        HttpMessageHandler handler, Action<LogDuckOptions>? configure = null, ILogger<LogDuckClient>? logger = null)
+    {
+        var options = new LogDuckOptions { ApiKey = "ld_test_key", Source = "test-service" };
+        configure?.Invoke(options);
+        return new LogDuckClient(new HttpClient(handler), Options.Create(options), logger);
+    }
+
+    private static LogDuckEvent Event() => new() { Type = "test.event" };
+
+    #region API key
+
+    // A key read from a secret file ends in a newline. Sent as it was, the bare LF ended the
+    // headers early, so the idempotency key and the body were lost.
+    [Theory]
+    [InlineData("ld_abc\n")]
+    [InlineData("ld_abc\r\n")]
+    [InlineData("  ld_abc\t")]
+    public async Task ApiKey_SurroundingWhitespace_IsTrimmed(string key)
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var client = CreateClient(handler, o => o.ApiKey = key);
+
+        Assert.True(client.ValidateConfiguration());
+        Assert.NotNull(await client.SendEventAsync(Event()));
+        Assert.Equal(new[] { "ld_abc" }, handler.Requests[0].Headers.GetValues("X-API-Key"));
+    }
+
+    [Theory]
+    [InlineData("ld_ab\ncd")]
+    [InlineData("ld_ab\rcd")]
+    [InlineData("ld_ab\tcd")]
+    [InlineData("ld_ab\u0001cd")]
+    [InlineData("ld_ab\u007Fcd")]
+    public async Task ApiKey_WithAControlCharacter_FailsLocallyWithoutLeakingIt(string key)
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var logger = new CapturingLogger();
+        var client = CreateClient(handler, o =>
+        {
+            o.ApiKey = key;
+            o.ThrowOnError = true;
+        }, logger);
+
+        Assert.False(client.ValidateConfiguration());
+        var ex = await Assert.ThrowsAsync<LogDuckException>(() => client.SendEventAsync(Event()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        Assert.Contains("API key is invalid", ex.Message);
+        Assert.Null(ex.Code);
+        Assert.Equal(0, handler.CallCount);
+        Assert.DoesNotContain("ab", ex.Message);
+        Assert.All(logger.Messages, m => Assert.DoesNotContain("ld_ab", m));
+        Assert.NotEmpty(logger.Messages);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" \n")]
+    public async Task ApiKey_EmptyOrBlank_FailsLocally(string key)
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var client = CreateClient(handler, o =>
+        {
+            o.ApiKey = key;
+            o.ThrowOnError = true;
+        });
+
+        Assert.False(client.ValidateConfiguration());
+        var ex = await Assert.ThrowsAsync<LogDuckException>(() => client.SendEventAsync(Event()));
+
+        Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        Assert.Contains("API key is not configured", ex.Message);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    #endregion
+}
+
+internal sealed class CapturingLogger : ILogger<LogDuckClient>
+{
+    public List<string> Messages { get; } = new();
+
+    public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+    public bool IsEnabled(LogLevel logLevel) => true;
+
+    public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+        Func<TState, Exception?, string> formatter)
+    {
+        lock (Messages)
+            Messages.Add(formatter(state, exception) + (exception is null ? "" : " | " + exception));
+    }
+}

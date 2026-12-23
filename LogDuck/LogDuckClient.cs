@@ -27,10 +27,13 @@ public class LogDuckClient : ILogDuckClient
 
     private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(1);
 
+    private const string ApiKeyInvalid = "API key is invalid: it contains a control character";
+
     private readonly HttpClient _httpClient;
     private readonly LogDuckOptions _options;
     private readonly ILogger<LogDuckClient>? _logger;
     private readonly string _userAgent;
+    private readonly string _apiKey;
     private readonly Uri? _eventsUri;
 
     // The relaxed encoder writes non-ASCII text as UTF-8 rather than \uXXXX escapes. The body is
@@ -63,9 +66,11 @@ public class LogDuckClient : ILogDuckClient
         var version = Assembly.GetExecutingAssembly().GetName().Version;
         _userAgent = $"LogDuck-DotNet/{version?.Major}.{version?.Minor}.{version?.Build}";
         _eventsUri = ResolveEventsUri(_options.BaseUrl);
+        // A key read from a secret file usually ends in a newline, which would end the header early.
+        _apiKey = (_options.ApiKey ?? string.Empty).Trim();
 
-        if (string.IsNullOrEmpty(_options.ApiKey))
-            LogWarning("LogDuck API key is not configured - all requests will fail");
+        if (ApiKeyProblem() is { } keyProblem)
+            LogWarning($"LogDuck {keyProblem} - all requests will fail");
 
         if (string.IsNullOrEmpty(_options.Source))
             LogWarning("LogDuck Source is not configured - all requests will fail");
@@ -79,12 +84,12 @@ public class LogDuckClient : ILogDuckClient
     {
         var isValid = true;
 
-        if (string.IsNullOrEmpty(_options.ApiKey))
+        if (ApiKeyProblem() is { } keyProblem)
         {
-            LogWarning("LogDuck validation failed: API key is not configured");
+            LogWarning($"LogDuck validation failed: {keyProblem}");
             isValid = false;
         }
-        else if (!_options.ApiKey.StartsWith("ld_"))
+        else if (!_apiKey.StartsWith("ld_"))
         {
             LogWarning("LogDuck validation failed: API key must start with 'ld_'");
             isValid = false;
@@ -108,6 +113,18 @@ public class LogDuckClient : ILogDuckClient
         }
 
         return isValid;
+    }
+
+    /// <summary>
+    /// What is wrong with the API key, or null. The message never contains the key itself.
+    /// </summary>
+    private string? ApiKeyProblem()
+    {
+        if (_apiKey.Length == 0)
+            return "API key is not configured";
+        if (_apiKey.Any(char.IsControl))
+            return ApiKeyInvalid;
+        return null;
     }
 
     /// <inheritdoc />
@@ -169,6 +186,8 @@ public class LogDuckClient : ILogDuckClient
 
     private string? ValidateEvent(LogDuckEvent logEvent)
     {
+        if (ApiKeyProblem() is { } keyProblem)
+            return keyProblem;
         if (string.IsNullOrWhiteSpace(logEvent.Type))
             return "Type is required";
         if (logEvent.Type.Length > 100)
@@ -343,7 +362,7 @@ public class LogDuckClient : ILogDuckClient
             request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
             // Per request, never on DefaultRequestHeaders: those belong to whoever owns the
             // HttpClient, and a second client on the same one would append a second key.
-            request.Headers.TryAddWithoutValidation("X-API-Key", _options.ApiKey);
+            request.Headers.TryAddWithoutValidation("X-API-Key", _apiKey);
             request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
             request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
 
