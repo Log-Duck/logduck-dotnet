@@ -40,12 +40,15 @@ public class LogDuckClient : ILogDuckClient
     // The relaxed encoder writes non-ASCII text as UTF-8 rather than \uXXXX escapes. The body is
     // never embedded in HTML, and the escapes would inflate it up to sixfold against a server
     // that caps it in bytes, so the size checked here is close to the size the server measures.
-    // It still escapes characters outside the BMP (most emoji), so it can only overcount.
+    // It still escapes characters outside the BMP (most emoji), which can only overcount.
+    // Doubles are written as JavaScript writes them (1E+20 would be 100000000000000000000 there),
+    // because the server re-serialises data with JSON.stringify before measuring it.
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        Converters = { new JsNumberConverter.Double(), new JsNumberConverter.Single() }
     };
 
     /// <summary>

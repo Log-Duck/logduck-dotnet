@@ -244,6 +244,80 @@ public class LogDuckClientConfigurationTests
     }
 
     #endregion
+
+    #region Numbers in data
+
+    // The server re-serialises data with JSON.stringify before measuring it, and 1E+20 is
+    // 100000000000000000000 there. Data the client measured at 57,327 bytes was 124,111 bytes to
+    // the server, and refused.
+    [Fact]
+    public async Task LargeDoubles_AreMeasuredAsTheServerMeasuresThem()
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var client = CreateClient(handler, o => o.ThrowOnError = true);
+        var data = new Dictionary<string, object?>();
+        for (var i = 0; i < 4174; i++)
+            data[$"k{i}"] = 1e20;
+
+        var ex = await Assert.ThrowsAsync<LogDuckException>(() =>
+            client.SendEventAsync(new LogDuckEvent { Type = "test.event", Data = data }));
+
+        Assert.Equal(HttpStatusCode.BadRequest, ex.StatusCode);
+        Assert.Contains("57344", ex.Message);
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    // Each expected text is what JSON.stringify writes for the same value.
+    [Theory]
+    [InlineData(1e20, "100000000000000000000")]
+    [InlineData(1e21, "1e+21")]
+    [InlineData(1.5e19, "15000000000000000000")]
+    [InlineData(1e15, "1000000000000000")]
+    [InlineData(0.00001, "0.00001")]
+    [InlineData(0.000001, "0.000001")]
+    [InlineData(1e-7, "1e-7")]
+    [InlineData(-2.5e-8, "-2.5e-8")]
+    [InlineData(0.1, "0.1")]
+    [InlineData(123.456, "123.456")]
+    [InlineData(-42.0, "-42")]
+    [InlineData(100.0, "100")]
+    [InlineData(5e-324, "5e-324")]
+    [InlineData(1.7976931348623157e308, "1.7976931348623157e+308")]
+    [InlineData(123456789012345680000.0, "123456789012345680000")]
+    public async Task Doubles_AreWrittenAsJavaScriptWritesThem(double value, string expected)
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var client = CreateClient(handler);
+
+        await client.SendEventAsync(new LogDuckEvent
+        {
+            Type = "test.event",
+            Data = new Dictionary<string, object?> { ["v"] = value, ["nested"] = new { f = value } }
+        });
+
+        using var body = JsonDocument.Parse(handler.Bodies[0]);
+        var data = body.RootElement.GetProperty("data");
+        Assert.Equal(expected, data.GetProperty("v").GetRawText());
+        Assert.Equal(expected, data.GetProperty("nested").GetProperty("f").GetRawText());
+        Assert.Equal(value, data.GetProperty("v").GetDouble());
+    }
+
+    [Fact]
+    public async Task Floats_AreWrittenAsTheDoubleTheServerReads()
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
+        var client = CreateClient(handler);
+
+        await client.SendEventAsync(new LogDuckEvent
+        {
+            Type = "test.event",
+            Data = new Dictionary<string, object?> { ["a"] = 0.1f, ["b"] = 1e20f, ["c"] = 7 }
+        });
+
+        Assert.Contains("\"a\":0.1,\"b\":100000000000000000000,\"c\":7", handler.Bodies[0]);
+    }
+
+    #endregion
 }
 
 internal sealed class CapturingLogger : ILogger<LogDuckClient>
