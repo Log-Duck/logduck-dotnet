@@ -23,6 +23,15 @@ All notable changes to this package are documented here. The format follows
   match what those statuses mean.
 - A whole send, retry included, takes at most `Timeout + MaxRetryDelay`.
 - Non-ASCII text is sent as UTF-8 instead of `\u` escapes.
+- Doubles and floats in `Data` are written as JavaScript writes them (`100000000000000000000`, not
+  `1E+20`), so the size checked here is the size the server checks.
+- `BaseUrl` must be `https`; plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1`.
+- The API key is trimmed. An empty key, or one with a control character, fails every send locally
+  and `ValidateConfiguration()` reports it.
+- `AddLogDuck` registers its `HttpClient` without a `Timeout` of its own, so `Timeout` above
+  100 seconds, or infinite, is no longer cut at 100 seconds. A shorter `Timeout` on an `HttpClient`
+  you pass in yourself is logged as a warning.
+- Microsoft.Extensions.* dependencies start at 10.0.0.
 
 ### Fixed
 
@@ -32,6 +41,11 @@ All notable changes to this package are documented here. The format follows
   the API key twice and were refused.
 - A `null` event or unserialisable `Data` takes the normal failure path instead of throwing with
   `ThrowOnError` off.
+- An API key ending in a newline put the bare newline on the wire, which ended the request headers
+  early.
+- A 1xx or 3xx response is no longer retried.
+- An `IOException` or `SocketException` from the HTTP pipeline is a network failure (retried, then
+  503) instead of a 500 that was not retried.
 
 ## [3.0.0] - 2026-08-04
 
@@ -43,15 +57,17 @@ All notable changes to this package are documented here. The format follows
 - 429 responses are retried once after `Retry-After` when it fits inside the new `MaxRetryDelay`;
   `LogDuckException.RetryAfter` added. First release from this repository.
 
-## [2.0.0] - 2026-02-15
+## 2.0.0 - 2026-02-15
 
 - Targets .NET 8, 9 and 10. One retry on 5xx and network failures under an `Idempotency-Key`,
   client-side validation, and `ThrowOnError`.
 
-## [1.0.0] - 2026-02-02
+## 1.0.0 - 2026-02-02
 
 - First release, for .NET 10.
 
-[Unreleased]: https://github.com/Log-Duck/logduck-dotnet/compare/v3.0.0...HEAD
+2.0.0 and 1.0.0 were published before this repository existed and have no tags here.
+
+[1.1.0]: https://github.com/Log-Duck/logduck-dotnet/compare/v3.0.0...v1.1.0
 [3.0.0]: https://github.com/Log-Duck/logduck-dotnet/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/Log-Duck/logduck-dotnet/releases/tag/v2.0.1

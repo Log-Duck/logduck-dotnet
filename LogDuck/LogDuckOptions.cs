@@ -6,7 +6,9 @@ namespace LogDuck;
 public class LogDuckOptions
 {
     /// <summary>
-    /// Your LogDuck API key (required). Must start with "ld_".
+    /// Your LogDuck API key (required). Must start with "ld_". Surrounding whitespace, such as the
+    /// newline at the end of a secret file, is trimmed; a key that still contains a control
+    /// character is invalid configuration, and every send fails locally.
     /// </summary>
     public string ApiKey { get; set; } = string.Empty;
 
@@ -18,7 +20,9 @@ public class LogDuckOptions
 
     /// <summary>
     /// The API's base URL. Default is https://api.logduck.com. Change it only to reach a different
-    /// LogDuck deployment; the client appends <c>/v1/events</c>.
+    /// LogDuck deployment; the client appends <c>/v1/events</c>. Must be an absolute https URL;
+    /// plain http, which would send the API key unencrypted, is accepted only for localhost,
+    /// 127.0.0.1 and ::1.
     /// </summary>
     public string BaseUrl { get; set; } = "https://api.logduck.com";
 

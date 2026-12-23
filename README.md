@@ -78,15 +78,15 @@ public class OrderService
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `ApiKey` | string | `""` | Your LogDuck API key (required, must start with `ld_`) |
+| `ApiKey` | string | `""` | Your LogDuck API key (required, must start with `ld_`). Surrounding whitespace, such as the newline at the end of a secret file, is trimmed |
 | `Source` | string | `""` | Identifies your app/service (required, max 200 chars) |
 | `ThrowOnError` | bool | `false` | When `true`, throws `LogDuckException` on errors |
 | `RetryEnabled` | bool | `true` | Retries once on transient errors (5xx, network failures, timeouts, 429) |
 | `MaxRetryDelay` | TimeSpan | 10s | Longest the client will wait before retrying a rate-limited (429) request |
 | `Timeout` | TimeSpan | 30s | Time limit for one attempt |
-| `BaseUrl` | string | `https://api.logduck.com` | API base URL; `/v1/events` is appended |
+| `BaseUrl` | string | `https://api.logduck.com` | API base URL; `/v1/events` is appended. Must be `https`; plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1` |
 
-The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared.
+The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared. That `HttpClient`'s own `Timeout` still applies on top of `Timeout` above: `AddLogDuck` turns it off for the client it registers, and if you construct `LogDuckClient` with an `HttpClient` of your own whose `Timeout` is shorter (100 seconds unless you set it), the client logs a warning.
 
 ## Retry Behavior
 
@@ -95,9 +95,9 @@ The client sets the URL, headers and timeout on each request and never changes t
 | 5xx, network failure, timeout | Retried once after 1 second |
 | 429 | Retried once after the server's `Retry-After`, but only if that fits inside `MaxRetryDelay` |
 | 429 `EVENT_CAP_EXCEEDED` | Never retried — the project's monthly cap clears only when the billing cycle resets |
-| Any other 4xx | Never retried — it will fail identically the second time |
+| Any other 4xx, or a 1xx/3xx | Never retried — it will fail identically the second time |
 
-A whole send, retry and wait included, takes at most `Timeout + MaxRetryDelay` (40 seconds with the defaults). Each attempt is limited to `Timeout` and to what is left of that total, and a retry is skipped when its wait would not end inside it.
+A send never blocks longer than `Timeout + MaxRetryDelay` (40 seconds by default), retry and wait included. Each attempt is limited to `Timeout` and to what is left of that total, and a retry is skipped when its wait would not end inside it.
 
 The server rate-limits each API key in fixed one-minute windows, so `Retry-After` can be as much as 60 seconds. Blocking your caller that long is rarely acceptable, so beyond `MaxRetryDelay` the client gives up immediately and puts the remaining wait on `LogDuckException.RetryAfter`, letting you queue the event instead of losing it.
 
@@ -136,7 +136,7 @@ By default, errors are logged and methods return `null`; this covers invalid inp
 | 429 | `EVENT_CAP_EXCEEDED` | The project's monthly event cap is reached; `RetryAfter` is the time to the reset when known, otherwise `null` |
 | 503 | `null` | Network failure or timeout |
 
-Validation failures caught before sending are reported as 400 (413 for an oversized body) with `Code` `null`.
+Validation failures caught before sending are reported as 400 (413 for an oversized body) with `Code` `null`. So is invalid configuration — a missing API key or one containing a control character, a missing `Source`, or a `BaseUrl` that is not allowed — which is never sent or retried. Messages and logs never contain the key.
 
 ```csharp
 builder.Services.AddLogDuck(options =>
