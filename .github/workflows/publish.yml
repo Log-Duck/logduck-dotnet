@@ -7,6 +7,11 @@
 # the source tree instead of living only in git history, and turns a mistyped
 # tag into a failed build rather than a surprise package.
 #
+# A manual run (workflow_dispatch) exists only to re-run a release whose tag
+# push produced no run. It must be started against the tag ref
+# (gh workflow run publish.yml --ref vX.Y.Z), and it is refused on a branch:
+# a version published from one could never be matched to a tag.
+#
 # Publishing uses nuget.org trusted publishing — no API key is stored here. The
 # job trades a signed GitHub OIDC token for a nuget.org key valid for one hour.
 # Configure the matching policy once at nuget.org → your profile → Trusted
@@ -56,13 +61,16 @@ jobs:
             exit 1
           fi
 
-          # A manual run has no tag to check against, so the csproj stands alone.
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            tag="${GITHUB_REF_NAME#v}"
-            if [[ "$tag" != "$csproj" ]]; then
-              echo "::error::Tag says $tag but LogDuck.csproj says $csproj. Bump the csproj and re-tag."
-              exit 1
-            fi
+          # Manual runs included: only a v* tag ref may publish.
+          if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
+            echo "::error::Publishing needs a v* tag ref, not $GITHUB_REF_TYPE '$GITHUB_REF_NAME'. Run it with --ref vX.Y.Z."
+            exit 1
+          fi
+
+          tag="${GITHUB_REF_NAME#v}"
+          if [[ "$tag" != "$csproj" ]]; then
+            echo "::error::Tag says $tag but LogDuck.csproj says $csproj. Bump the csproj and re-tag."
+            exit 1
           fi
 
           echo "Publishing version $csproj"
