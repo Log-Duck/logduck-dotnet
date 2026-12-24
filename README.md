@@ -4,6 +4,9 @@ Official .NET SDK for [LogDuck](https://logduck.com) - an event logging and noti
 
 Supports .NET 10 and later.
 
+> **Beta.** The API may still change: until 1.1.0, a new minor version may contain
+> breaking changes. The [changelog](https://github.com/Log-Duck/logduck-dotnet/blob/main/CHANGELOG.md) lists them.
+
 ## Installation
 
 ```bash

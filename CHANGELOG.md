@@ -4,9 +4,9 @@ All notable changes to this package are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
-## [1.1.0] - 2026-12-23
+## [0.1.0] - 2026-12-23
 
-1.1.0 starts the version line LogDuck launches with. The earlier 2.x and 3.x releases were pre-launch and are being retired from the registry; their history is kept below.
+The first beta. Until 1.1.0, a new minor version may contain breaking changes; this file lists them. The higher-numbered releases below came before it. They were pre-launch and are being retired from the registry, and their numbers can't be reused.
 
 ### Added
 
@@ -50,12 +50,12 @@ All notable changes to this package are documented here. The format follows
 - An `IOException` or `SocketException` from the HTTP pipeline is a network failure (retried, then
   503) instead of a 500 that was not retried.
 
-## [3.0.0] - 2026-08-04
+## 3.0.0 - 2026-08-04
 
 - **Breaking:** flat CloudEvents wire names (`sessionId` is sent as `sessionid`); `metadata` removed.
 - Added `Message`, the text a push notification shows.
 
-## [2.0.1] - 2026-08-02
+## 2.0.1 - 2026-08-02
 
 - 429 responses are retried once after `Retry-After` when it fits inside the new `MaxRetryDelay`;
   `LogDuckException.RetryAfter` added. First release from this repository.
@@ -71,6 +71,4 @@ All notable changes to this package are documented here. The format follows
 
 2.0.0 and 1.0.0 were published before this repository existed and have no tags here.
 
-[1.1.0]: https://github.com/Log-Duck/logduck-dotnet/releases/tag/v1.1.0
-[3.0.0]: https://github.com/Log-Duck/logduck-dotnet/compare/v2.0.1...v3.0.0
-[2.0.1]: https://github.com/Log-Duck/logduck-dotnet/releases/tag/v2.0.1
+[0.1.0]: https://github.com/Log-Duck/logduck-dotnet/releases/tag/v0.1.0
