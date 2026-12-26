@@ -92,21 +92,20 @@ jobs:
           echo "Version $v is free."
 
       - run: dotnet restore LogDuck/LogDuck.csproj
-      - run: dotnet build LogDuck/LogDuck.csproj --no-restore -c Release
+      # ContinuousIntegrationBuild normalises paths embedded in the assembly, so
+      # the package does not carry a runner's directory layout, and it is what
+      # makes SourceLink resolve against the commit rather than a local path.
+      - run: dotnet build LogDuck/LogDuck.csproj --no-restore -c Release -p:ContinuousIntegrationBuild=true
 
       # The tests have their own restore graph, so they build separately. Never
       # push a package that has not passed them.
       - run: dotnet test --project LogDuck.Tests -c Release --framework net10.0
       - run: dotnet test --project LogDuck.Tests -c Release --framework net11.0
 
-      # ContinuousIntegrationBuild normalises paths embedded in the assembly, so
-      # the package does not carry a runner's directory layout, and it is what
-      # makes SourceLink resolve against the commit rather than a local path.
       - name: Pack
         run: |
           dotnet pack LogDuck/LogDuck.csproj \
             --no-build -c Release -o artifacts \
-            -p:ContinuousIntegrationBuild=true \
             --include-symbols -p:SymbolPackageFormat=snupkg
 
       - name: Check the publishing identity is configured

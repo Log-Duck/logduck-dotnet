@@ -50,7 +50,9 @@ public class LogDuckClientConfigurationTests
     [InlineData("ld_ab\tcd")]
     [InlineData("ld_ab\u0001cd")]
     [InlineData("ld_ab\u007Fcd")]
-    public async Task ApiKey_WithAControlCharacter_FailsLocallyWithoutLeakingIt(string key)
+    [InlineData("ld_ab\u00E6cd")]
+    [InlineData("ld_ab\u2026cd")]
+    public async Task ApiKey_WithACharacterAHeaderCannotCarry_FailsLocallyWithoutLeakingIt(string key)
     {
         var handler = DelegateHandler.Respond(HttpStatusCode.OK, Success);
         var logger = new CapturingLogger();
@@ -67,7 +69,7 @@ public class LogDuckClientConfigurationTests
         Assert.Contains("API key is invalid", ex.Message);
         Assert.Null(ex.Code);
         Assert.Equal(0, handler.CallCount);
-        Assert.DoesNotContain("ab", ex.Message);
+        Assert.DoesNotContain("ld_", ex.Message);
         Assert.All(logger.Messages, m => Assert.DoesNotContain("ld_ab", m));
         Assert.NotEmpty(logger.Messages);
     }
@@ -222,6 +224,61 @@ public class LogDuckClientConfigurationTests
         _ = new LogDuckClient(http, Options.Create(new LogDuckOptions { ApiKey = "ld_test_key", Source = "test-service" }), logger);
 
         Assert.DoesNotContain(logger.Messages, m => m.Contains("HttpClient.Timeout"));
+    }
+
+    // "Timeout": 30 in appsettings.json is 30 days, which used to switch the limit off.
+    [Theory]
+    [InlineData("30")]
+    [InlineData("0")]
+    [InlineData("-00:00:05")]
+    public async Task ImplausibleTimeout_IsReportedAndTheDefaultUsed(string configured)
+    {
+        var logger = new CapturingLogger();
+        var client = CreateClient(DelegateHandler.Respond(HttpStatusCode.OK, Success),
+            o => o.Timeout = TimeSpan.Parse(configured), logger);
+
+        Assert.Contains(logger.Messages, m => m.Contains("Timeout is") && m.Contains("00:00:30"));
+        Assert.False(client.ValidateConfiguration());
+        Assert.NotNull(await client.SendEventAsync(Event()));
+    }
+
+    [Fact]
+    public async Task HugeMaxRetryDelay_DoesNotThrow()
+    {
+        var client = CreateClient(DelegateHandler.Respond(HttpStatusCode.OK, Success), o => o.MaxRetryDelay = TimeSpan.MaxValue);
+
+        Assert.NotNull(await client.SendEventAsync(Event()));
+    }
+
+    // Aspire's defaults add this handler to every HttpClient.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AddLogDuck_IsNotRetriedByTheAppsResilienceHandler(bool defaultsFirst)
+    {
+        var handler = DelegateHandler.Respond(HttpStatusCode.TooManyRequests,
+            "{\"error\":{\"code\":\"EVENT_CAP_EXCEEDED\",\"message\":\"cap\"}}", retryAfter: "3600");
+        var services = new ServiceCollection();
+        void AddDefaults() => services.ConfigureHttpClientDefaults(http =>
+        {
+            http.ConfigurePrimaryHttpMessageHandler(() => handler);
+            http.AddStandardResilienceHandler();
+        });
+        if (defaultsFirst) AddDefaults();
+        services.AddLogDuck(o =>
+        {
+            o.ApiKey = "ld_test_key";
+            o.Source = "test-service";
+            o.ThrowOnError = true;
+        });
+        if (!defaultsFirst) AddDefaults();
+        using var provider = services.BuildServiceProvider();
+
+        var ex = await Assert.ThrowsAsync<LogDuckException>(
+            () => provider.GetRequiredService<ILogDuckClient>().SendEventAsync(Event()));
+
+        Assert.Equal("EVENT_CAP_EXCEEDED", ex.Code);
+        Assert.Equal(1, handler.CallCount);
     }
 
     #endregion

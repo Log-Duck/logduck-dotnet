@@ -182,7 +182,7 @@ public class LogDuckClientTests
         var result = await client.SendEventAsync(new LogDuckEvent
         {
             Type = "test.event",
-            Emoji = new string('a', 11)
+            Emoji = new string('a', 33)
         });
 
         Assert.Null(result);

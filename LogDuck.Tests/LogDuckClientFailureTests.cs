@@ -343,6 +343,55 @@ public class LogDuckClientFailureTests
         Assert.Contains("timed out", ex.Message);
     }
 
+    // A UI thread that waits for the send cannot also run its continuations.
+    [Fact]
+    public void BlockingOnASend_WithASynchronizationContext_Returns()
+    {
+        using var handler = new SlowHandler();
+        var client = new LogDuckClient(new HttpClient(handler),
+            Options.Create(new LogDuckOptions { ApiKey = "ld_test_key", Source = "test-service" }));
+        var thread = new Thread(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new NeverRunsContext());
+            client.SendEventAsync(Event()).GetAwaiter().GetResult();
+        }) { IsBackground = true };
+
+        thread.Start();
+
+        Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "the send never returned");
+        Assert.Equal(2, handler.CallCount);
+    }
+
+    private sealed class NeverRunsContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) { }
+    }
+
+    /// <summary>A 503, then a 200 whose body arrives late, so that every await in a send is a real one.</summary>
+    private sealed class SlowHandler : HttpMessageHandler
+    {
+        public int CallCount;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var call = Interlocked.Increment(ref CallCount);
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+            return new HttpResponseMessage(call == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new SlowStream("{\"success\":true,\"eventId\":\"evt_1\"}"u8.ToArray()))
+            };
+        }
+    }
+
+    private sealed class SlowStream(byte[] content) : MemoryStream(content)
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(20, cancellationToken).ConfigureAwait(false);
+            return Read(buffer.Span);
+        }
+    }
+
     // Budget 1.7s: attempt one times out at 0.5s, the 1s wait fits, attempt two gets the 0.2s left.
     [Fact]
     public async Task TotalTime_IsBoundedByTimeoutPlusMaxRetryDelay()

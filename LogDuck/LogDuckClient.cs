@@ -31,6 +31,8 @@ public partial class LogDuckClient : ILogDuckClient
     internal const string PayloadTooLarge = "PAYLOAD_TOO_LARGE";
 
     private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan LongestDelay = TimeSpan.FromDays(1);
 
     private const int MaxUserIdLength = 128;
     private const string DefaultUserIdTooLong = "UserId in the options exceeds 128 characters";
@@ -48,7 +50,7 @@ public partial class LogDuckClient : ILogDuckClient
     [GeneratedRegex(@"[^\s\u200B-\u200D\u2060\uFEFF]", RegexOptions.CultureInvariant)]
     private static partial Regex VisibleCharacter();
 
-    private const string ApiKeyInvalid = "API key is invalid: it contains a control character";
+    private const string ApiKeyInvalid = "API key is invalid: it contains a character that is not printable ASCII";
     private const string BaseUrlInvalid = "BaseUrl must be an absolute https URL (plain http only for localhost)";
 
     private readonly HttpClient _httpClient;
@@ -105,8 +107,11 @@ public partial class LogDuckClient : ILogDuckClient
         if (_eventsUri is null)
             LogWarning($"LogDuck {BaseUrlInvalid} - all requests will fail");
 
-        if (HttpClientTimeoutProblem() is { } timeoutProblem)
-            LogWarning($"LogDuck {timeoutProblem}");
+        if (TimeoutProblem() is { } timeoutProblem)
+            LogWarning($"LogDuck {timeoutProblem} - using {DefaultTimeout.TotalSeconds:0} seconds");
+
+        if (HttpClientTimeoutProblem() is { } httpTimeoutProblem)
+            LogWarning($"LogDuck {httpTimeoutProblem}");
     }
 
     /// <inheritdoc />
@@ -148,9 +153,15 @@ public partial class LogDuckClient : ILogDuckClient
             isValid = false;
         }
 
+        if (TimeoutProblem() is { } timeoutProblem)
+        {
+            LogWarning($"LogDuck validation failed: {timeoutProblem}");
+            isValid = false;
+        }
+
         // Not invalid, since the send still works, but it is cut short sooner than configured.
-        if (HttpClientTimeoutProblem() is { } timeoutProblem)
-            LogWarning($"LogDuck {timeoutProblem}");
+        if (HttpClientTimeoutProblem() is { } httpTimeoutProblem)
+            LogWarning($"LogDuck {httpTimeoutProblem}");
 
         return isValid;
     }
@@ -162,10 +173,24 @@ public partial class LogDuckClient : ILogDuckClient
     {
         if (_apiKey.Length == 0)
             return "API key is not configured";
-        if (_apiKey.Any(char.IsControl))
+        if (_apiKey.Any(c => c is < ' ' or > '~'))
             return ApiKeyInvalid;
         return null;
     }
+
+    /// <summary>
+    /// What is wrong with the timeout, or null. In a configuration file <c>30</c> means 30 days;
+    /// without this check that would silently switch the limit off.
+    /// </summary>
+    private string? TimeoutProblem() =>
+        _options.Timeout == Timeout.InfiniteTimeSpan
+        || (_options.Timeout > TimeSpan.Zero && _options.Timeout < LongestDelay)
+            ? null
+            : $"Timeout is {_options.Timeout}; it must be more than zero and less than a day (30 seconds is \"00:00:30\")";
+
+    /// <summary>The limit for one attempt, or null for none.</summary>
+    private TimeSpan? AttemptTimeout() =>
+        TimeoutProblem() is null ? AsLimit(_options.Timeout) : DefaultTimeout;
 
     /// <summary>
     /// HttpClient.Timeout applies to every request on top of Options.Timeout, and the client
@@ -176,7 +201,7 @@ public partial class LogDuckClient : ILogDuckClient
         var httpTimeout = AsLimit(_httpClient.Timeout);
         if (httpTimeout is not { } limit)
             return null;
-        if (AsLimit(_options.Timeout) is { } configured && configured <= limit)
+        if (AttemptTimeout() is { } configured && configured <= limit)
             return null;
         return $"HttpClient.Timeout ({limit.TotalSeconds:0.#}s) is shorter than LogDuckOptions.Timeout and caps every attempt; " +
                "set the HttpClient's Timeout to Timeout.InfiniteTimeSpan";
@@ -191,7 +216,8 @@ public partial class LogDuckClient : ILogDuckClient
         if (problem != null)
             return Fail(problem);
 
-        return await SendWithRetryAsync(_eventsUri!, body!, Guid.NewGuid().ToString(), cancellationToken);
+        return await SendWithRetryAsync(_eventsUri!, body!, Guid.NewGuid().ToString(), cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -261,8 +287,8 @@ public partial class LogDuckClient : ILogDuckClient
             return "SessionId exceeds 256 characters";
         if (logEvent.Message?.Length > 500)
             return "Message exceeds 500 characters";
-        if (logEvent.Emoji?.Length > 10)
-            return "Emoji exceeds 10 characters";
+        if (logEvent.Emoji?.Length > 32)
+            return "Emoji exceeds 32 characters";
         if (logEvent.UserId?.Length > MaxUserIdLength)
             return $"UserId exceeds {MaxUserIdLength} characters";
         if (logEvent.UserId is null && _options.UserId?.Length > MaxUserIdLength)
@@ -343,8 +369,10 @@ public partial class LogDuckClient : ILogDuckClient
         Uri uri, byte[] body, string idempotencyKey, CancellationToken cancellationToken)
     {
         var maxAttempts = _options.RetryEnabled ? 2 : 1;
-        var attemptTimeout = AsLimit(_options.Timeout);
-        var budget = attemptTimeout is { } t ? t + Max(_options.MaxRetryDelay, TimeSpan.Zero) : (TimeSpan?)null;
+        var attemptTimeout = AttemptTimeout();
+        // Kept inside a day, so that neither the sum nor a timer can overflow.
+        var maxRetryDelay = TimeSpan.FromTicks(Math.Clamp(_options.MaxRetryDelay.Ticks, 0, LongestDelay.Ticks));
+        var budget = attemptTimeout + maxRetryDelay;
         var started = Stopwatch.GetTimestamp();
 
         // A wait fits when it ends before the budget does, leaving the next attempt some time.
@@ -358,7 +386,8 @@ public partial class LogDuckClient : ILogDuckClient
 
         for (var attempt = 1; ; attempt++)
         {
-            var outcome = await AttemptAsync(uri, body, idempotencyKey, attemptTimeout, linked.Token, cancellationToken);
+            var outcome = await AttemptAsync(uri, body, idempotencyKey, attemptTimeout, linked.Token, cancellationToken)
+                .ConfigureAwait(false);
             var canRetry = attempt < maxAttempts;
 
             if (outcome.Unexpected is { } unexpected)
@@ -370,7 +399,7 @@ public partial class LogDuckClient : ILogDuckClient
                 if (canRetry && Fits(TransientRetryDelay))
                 {
                     LogWarning($"LogDuck request failed ({reason}), retrying...");
-                    await Task.Delay(TransientRetryDelay, cancellationToken);
+                    await Task.Delay(TransientRetryDelay, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -408,10 +437,10 @@ public partial class LogDuckClient : ILogDuckClient
                 // mean more than a full one; retrying at once would add load to a server that just
                 // asked us to back off.
                 var retryAfter = outcome.RetryAfter ?? TimeSpan.FromSeconds(60);
-                if (canRetry && retryAfter <= _options.MaxRetryDelay && Fits(retryAfter))
+                if (canRetry && retryAfter <= maxRetryDelay && Fits(retryAfter))
                 {
                     LogWarning($"LogDuck rate limited, retrying in {retryAfter.TotalSeconds:0.#}s...");
-                    await Task.Delay(retryAfter, cancellationToken);
+                    await Task.Delay(retryAfter, cancellationToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -444,7 +473,7 @@ public partial class LogDuckClient : ILogDuckClient
             if (canRetry && Fits(TransientRetryDelay))
             {
                 LogWarning($"LogDuck request failed with status {(int)status}, retrying...");
-                await Task.Delay(TransientRetryDelay, cancellationToken);
+                await Task.Delay(TransientRetryDelay, cancellationToken).ConfigureAwait(false);
                 continue;
             }
 
@@ -475,8 +504,8 @@ public partial class LogDuckClient : ILogDuckClient
             request.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
             request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
 
-            using var response = await _httpClient.SendAsync(request, attempt.Token);
-            var responseBody = await response.Content.ReadAsStringAsync(attempt.Token);
+            using var response = await _httpClient.SendAsync(request, attempt.Token).ConfigureAwait(false);
+            var responseBody = await response.Content.ReadAsStringAsync(attempt.Token).ConfigureAwait(false);
             return new AttemptOutcome(response.StatusCode, responseBody, GetRetryAfter(response), null, null);
         }
         catch (OperationCanceledException ex) when (callerToken.IsCancellationRequested)
@@ -518,8 +547,6 @@ public partial class LogDuckClient : ILogDuckClient
     }
 
     private static string Attempts(int count) => count == 1 ? "1 attempt" : $"{count} attempts";
-
-    private static TimeSpan Max(TimeSpan a, TimeSpan b) => a > b ? a : b;
 
     /// <summary>A usable timer length, or null for none (infinite, non-positive, or too long for a timer).</summary>
     private static TimeSpan? AsLimit(TimeSpan value) =>

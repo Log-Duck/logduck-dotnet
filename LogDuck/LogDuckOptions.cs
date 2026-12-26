@@ -7,8 +7,8 @@ public class LogDuckOptions
 {
     /// <summary>
     /// Your LogDuck API key (required). Must start with "ld_". Surrounding whitespace, such as the
-    /// newline at the end of a secret file, is trimmed; a key that still contains a control
-    /// character is invalid configuration, and every send fails locally.
+    /// newline at the end of a secret file, is trimmed; a key that still contains
+    /// anything but printable ASCII is invalid configuration, and every send fails locally.
     /// </summary>
     public string ApiKey { get; set; } = string.Empty;
 
@@ -69,6 +69,10 @@ public class LogDuckOptions
     /// <c>Timeout + MaxRetryDelay</c> (40 seconds with the defaults): each attempt is limited to
     /// Timeout and to what is left of that total, and a retry is made only if its wait ends
     /// before the total runs out. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> removes both limits.
+    /// </para>
+    /// <para>
+    /// In a configuration file write <c>"00:00:30"</c>; <c>30</c> means 30 days. A value that is zero,
+    /// negative or a day or more is reported as invalid, and 30 seconds is used.
     /// </para>
     /// <para>
     /// The HttpClient's own <see cref="HttpClient.Timeout"/> applies as well. <c>AddLogDuck</c> turns

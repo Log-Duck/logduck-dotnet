@@ -49,7 +49,7 @@ public class LogDuckEvent
     public Dictionary<string, object?>? Data { get; set; }
 
     /// <summary>
-    /// Emoji displayed with the event in the dashboard. Max 10 characters. The server drops a
+    /// Emoji displayed with the event in the dashboard. Max 32 characters. The server drops a
     /// value that is not an emoji.
     /// </summary>
     public string? Emoji { get; set; }

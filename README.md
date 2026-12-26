@@ -2,7 +2,7 @@
 
 Official .NET SDK for [LogDuck](https://logduck.com) - an event logging and notification service for developers.
 
-Supports .NET 10 and later.
+Supports .NET 10 and later. Trimmed and Native AOT apps are not supported: `Data` is serialised by reflection.
 
 > **Beta.** The API may still change: until 1.1.0, a new minor version may contain
 > breaking changes. The [changelog](https://github.com/Log-Duck/logduck-dotnet/blob/main/CHANGELOG.md) lists them.
@@ -24,21 +24,31 @@ Add to `appsettings.json`:
 ```json
 {
   "LogDuck": {
-    "ApiKey": "ld_your_api_key",
     "Source": "my-backend-service"
   }
 }
 ```
 
+Keep the API key out of that file, which usually ends up in source control. In development, use user secrets; in production, set the environment variable `LogDuck__ApiKey`:
+
+```bash
+dotnet user-secrets init
+dotnet user-secrets set "LogDuck:ApiKey" "ld_your_api_key"
+```
+
 Register in `Program.cs`:
 
 ```csharp
+using LogDuck;
+
 builder.Services.AddLogDuck(builder.Configuration);
 ```
 
 ### Option 2: Programmatic Configuration
 
 ```csharp
+using LogDuck;
+
 builder.Services.AddLogDuck(options =>
 {
     options.ApiKey = builder.Configuration["LogDuck:ApiKey"]!;
@@ -51,6 +61,8 @@ builder.Services.AddLogDuck(options =>
 Inject `ILogDuckClient` and send events:
 
 ```csharp
+using LogDuck;
+
 public class OrderService
 {
     private readonly ILogDuckClient _logDuck;
@@ -87,10 +99,10 @@ public class OrderService
 | `ThrowOnError` | bool | `false` | When `true`, throws `LogDuckException` on errors |
 | `RetryEnabled` | bool | `true` | Retries once on transient errors (5xx, network failures, timeouts, 429) |
 | `MaxRetryDelay` | TimeSpan | 10s | Longest the client will wait before retrying a rate-limited (429) request |
-| `Timeout` | TimeSpan | 30s | Time limit for one attempt |
+| `Timeout` | TimeSpan | 30s | Time limit for one attempt. In a configuration file write `"00:00:30"`: `30` means 30 days. Zero, a negative value, or a day or more is reported as invalid and 30 seconds is used |
 | `BaseUrl` | string | `https://api.logduck.com` | API base URL; `/v1/events` is appended. Must be `https`; plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1` |
 
-The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared. That `HttpClient`'s own `Timeout` still applies on top of `Timeout` above: `AddLogDuck` turns it off for the client it registers, and if you construct `LogDuckClient` with an `HttpClient` of your own whose `Timeout` is shorter (100 seconds unless you set it), the client logs a warning. `AddLogDuck` also turns off redirects, so the API key is never passed on to another address; do the same (`AllowAutoRedirect = false`) on a handler of your own.
+The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared. That `HttpClient`'s own `Timeout` still applies on top of `Timeout` above: `AddLogDuck` turns it off for the client it registers, and if you construct `LogDuckClient` with an `HttpClient` of your own whose `Timeout` is shorter (100 seconds unless you set it), the client logs a warning. `AddLogDuck` also turns off redirects, so the API key is never passed on to another address; do the same (`AllowAutoRedirect = false`) on a handler of your own. It also takes off a resilience handler that your app adds to every `HttpClient`, as Aspire's defaults do, because the SDK does its own retry.
 
 ## The end user
 
@@ -110,7 +122,7 @@ await _logDuck.SendEventAsync(new LogDuckEvent
 
 **Where the user is.** An event from your server is otherwise placed where the server is. Send one of these:
 
-- `UserIp`: the user's address, for example from `X-Forwarded-For`. LogDuck looks up the location and does not store the address. It is personal data, so your privacy notice should say that you send it. Leave it out in an app on the user's own device, where LogDuck already sees the address.
+- `UserIp`: the user's address, for example the first address in `X-Forwarded-For`, without a port. LogDuck looks up the location and does not store the address. It is personal data, so your privacy notice should say that you send it. Leave it out in an app on the user's own device, where LogDuck already sees the address.
 - `UserCountry` (two-letter code), with `UserRegion` and `UserCity` by name. Add the region when the city's name is not unique in its country.
 - `UserLatitude` and `UserLongitude`, together. They are rounded to 2 decimals, about 1 km, before they are sent.
 
@@ -150,9 +162,9 @@ builder.Services.AddLogDuck(options =>
 
 ## Error Handling
 
-By default, errors are logged and methods return `null`; this covers invalid input and data that cannot be serialised as well as server and network failures. Enable `ThrowOnError` to get a `LogDuckException` instead. Cancelling the `CancellationToken` you pass always throws `OperationCanceledException`.
+By default, errors are logged and methods return `null`; this covers invalid input and data that cannot be serialised as well as server and network failures. A client you construct without a logger fails silently. Enable `ThrowOnError` to get a `LogDuckException` instead. Cancelling the `CancellationToken` you pass always throws `OperationCanceledException`.
 
-`LogDuckException` carries `StatusCode`, `Code` (the server's error code, or `null` when the failure did not come from the server), `RetryAfter` and `ResponseBody`. The message is the server's own when it sends one.
+`LogDuckException` carries `StatusCode`, `Code` (the server's error code, or `null` when the failure did not come from the server), `RetryAfter` and `ResponseBody`. For a 4xx the message is the server's own when it sends one.
 
 | Status | `Code` | Meaning |
 |--------|--------|---------|
@@ -164,7 +176,7 @@ By default, errors are logged and methods return `null`; this covers invalid inp
 | 429 | `EVENT_CAP_EXCEEDED` | The project's monthly event cap is reached; `RetryAfter` is the time to the reset when known, otherwise `null` |
 | `null` | `null` | No response: a network failure or a timeout |
 
-Validation failures caught before sending are reported as 400 with `Code` `null`, except an oversized body, which is reported as 413 with `Code` `PAYLOAD_TOO_LARGE`, as the server does, so one check handles both. So is invalid configuration — a missing API key or one containing a control character, a missing `Source`, or a `BaseUrl` that is not allowed — which is never sent or retried. Messages and logs never contain the key.
+Validation failures caught before sending are reported as 400 with `Code` `null`, except an oversized body, which is reported as 413 with `Code` `PAYLOAD_TOO_LARGE`, as the server does, so one check handles both. So is invalid configuration — a missing API key or one with a character that is not printable ASCII, a missing `Source`, or a `BaseUrl` that is not allowed — which is never sent or retried. Messages and logs never contain the key.
 
 ```csharp
 builder.Services.AddLogDuck(options =>
@@ -175,9 +187,11 @@ builder.Services.AddLogDuck(options =>
 });
 
 // _logDuck is the injected ILogDuckClient — see Usage above.
+// Time is set here so that an event sent later still says when it happened.
+var orderCompleted = new LogDuckEvent { Type = "order.completed", Time = DateTimeOffset.UtcNow };
 try
 {
-    await _logDuck.SendEventAsync(new LogDuckEvent { Type = "order.completed" });
+    await _logDuck.SendEventAsync(orderCompleted);
 }
 catch (LogDuckException ex)
 {
@@ -185,7 +199,7 @@ catch (LogDuckException ex)
     {
         // Rate limited for longer than the client will wait.
         // Queue it rather than lose it — this queue is yours, not the SDK's.
-        _pendingEvents.Enqueue((eventToSend, DateTimeOffset.UtcNow + retryAfter));
+        _pendingEvents.Enqueue((orderCompleted, DateTimeOffset.UtcNow + retryAfter));
     }
 
     Console.WriteLine($"Status: {ex.StatusCode}, Body: {ex.ResponseBody}");
@@ -203,7 +217,7 @@ The SDK validates events before sending:
 | `Subject` | Max 500 characters |
 | `SessionId` | Max 256 characters |
 | `Message` | Max 500 characters |
-| `Emoji` | Max 10 characters |
+| `Emoji` | Max 32 characters |
 | `Data` | Max 57,344 bytes as compact UTF-8 JSON |
 | `UserId` | Max 128 characters |
 | `UserIp` | Not blank; the server checks the format |
@@ -213,6 +227,8 @@ The SDK validates events before sending:
 | Whole request | Max 65,536 bytes; reported as 413 |
 
 Lengths count UTF-16 code units (`string.Length`), as the server does.
+
+**`Data` must be valid JSON.** An event is refused before it is sent when `Data` contains `NaN`, an infinity, a cycle or a type that cannot be serialised. Send an integer above 2^53 as a string: the server reads JSON numbers as doubles and would round it.
 
 Use `ValidateConfiguration()` to check your setup at startup:
 
