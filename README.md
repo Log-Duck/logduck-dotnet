@@ -228,7 +228,7 @@ The SDK validates events before sending:
 
 Lengths count UTF-16 code units (`string.Length`), as the server does.
 
-**`Data` must be valid JSON.** An event is refused before it is sent when `Data` contains `NaN`, an infinity, a cycle or a type that cannot be serialised. Send an integer above 2^53 as a string: the server reads JSON numbers as doubles and would round it.
+**`Data` must be valid JSON.** An event is refused before it is sent when `Data` contains `NaN`, an infinity, a cycle or a type that cannot be serialised. Send an integer above 2^53 as a string: the server reads JSON numbers as doubles and would round it. The server answers 400 to an empty field name in `Data`, one that starts and ends with two underscores, more than 20 levels, and field names of over 1,300 bytes together.
 
 Use `ValidateConfiguration()` to check your setup at startup:
 
