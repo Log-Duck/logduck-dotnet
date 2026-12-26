@@ -37,7 +37,7 @@ internal static class JsNumberConverter
 
     private static void WriteNumber(Utf8JsonWriter writer, double value)
     {
-        // NaN and infinities are not JSON: let the writer refuse them as it always has.
+        // NaN and infinities are not JSON: let the writer refuse them.
         if (!double.IsFinite(value) || value == 0)
         {
             writer.WriteNumberValue(value);

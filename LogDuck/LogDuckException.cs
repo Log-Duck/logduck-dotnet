@@ -7,8 +7,11 @@ namespace LogDuck;
 /// </summary>
 public class LogDuckException : Exception
 {
-    /// <summary>HTTP status code from the failed request.</summary>
-    public HttpStatusCode StatusCode { get; }
+    /// <summary>
+    /// The server's HTTP status code. Null when no response arrived: a network failure or a
+    /// timeout. 400 (413 for an oversized body) when the client refused the event itself.
+    /// </summary>
+    public HttpStatusCode? StatusCode { get; }
 
     /// <summary>Raw response body from the failed request, if available.</summary>
     public string? ResponseBody { get; }
@@ -33,17 +36,8 @@ public class LogDuckException : Exception
     /// <summary>
     /// Creates a new LogDuckException.
     /// </summary>
-    public LogDuckException(string message, HttpStatusCode statusCode, string? responseBody = null)
-        : base(message)
-    {
-        StatusCode = statusCode;
-        ResponseBody = responseBody;
-    }
-
-    /// <summary>
-    /// Creates a new LogDuckException with an inner exception.
-    /// </summary>
-    public LogDuckException(string message, HttpStatusCode statusCode, string? responseBody, Exception innerException)
+    public LogDuckException(
+        string message, HttpStatusCode? statusCode = null, string? responseBody = null, Exception? innerException = null)
         : base(message, innerException)
     {
         StatusCode = statusCode;

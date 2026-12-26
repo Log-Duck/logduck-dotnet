@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace LogDuck;
@@ -52,7 +53,7 @@ public partial class LogDuckClient : ILogDuckClient
 
     private readonly HttpClient _httpClient;
     private readonly LogDuckOptions _options;
-    private readonly ILogger<LogDuckClient>? _logger;
+    private readonly ILogger<LogDuckClient> _logger;
     private readonly string _userAgent;
     private readonly string _apiKey;
     private readonly Uri? _eventsUri;
@@ -87,7 +88,7 @@ public partial class LogDuckClient : ILogDuckClient
     {
         _httpClient = httpClient;
         _options = options.Value;
-        _logger = logger;
+        _logger = logger ?? NullLogger<LogDuckClient>.Instance;
 
         var version = Assembly.GetExecutingAssembly().GetName().Version;
         _userAgent = $"LogDuck-DotNet/{version?.Major}.{version?.Minor}.{version?.Build}";
@@ -231,7 +232,7 @@ public partial class LogDuckClient : ILogDuckClient
             // Data holds arbitrary caller objects: a cycle, an unsupported type or a throwing
             // getter all land here.
             return (null, new LogDuckException(
-                $"Data could not be serialised as JSON: {ex.Message}", HttpStatusCode.BadRequest, null, ex));
+                $"Data could not be serialised as JSON: {ex.Message}", HttpStatusCode.BadRequest, innerException: ex));
         }
 
         static (byte[]?, LogDuckException?) Invalid(string message) =>
@@ -361,7 +362,7 @@ public partial class LogDuckClient : ILogDuckClient
             var canRetry = attempt < maxAttempts;
 
             if (outcome.Unexpected is { } unexpected)
-                return Fail(new LogDuckException(unexpected.Message, HttpStatusCode.InternalServerError, null, unexpected));
+                return Fail(new LogDuckException(unexpected.Message, innerException: unexpected));
 
             if (outcome.Transport is { } transport)
             {
@@ -373,8 +374,7 @@ public partial class LogDuckClient : ILogDuckClient
                     continue;
                 }
 
-                return Fail(new LogDuckException(
-                    $"{reason} (after {Attempts(attempt)})", HttpStatusCode.ServiceUnavailable, null, transport));
+                return Fail(new LogDuckException($"{reason} (after {Attempts(attempt)})", innerException: transport));
             }
 
             var status = outcome.Status;
@@ -562,22 +562,8 @@ public partial class LogDuckClient : ILogDuckClient
         return null;
     }
 
-    private void LogWarning(string message, Exception? exception = null)
-    {
-        if (_logger != null)
-        {
-            if (exception != null)
-                _logger.LogWarning(exception, message);
-            else
-                _logger.LogWarning(message);
-        }
-        else
-        {
-            Debug.WriteLine($"[LogDuck Warning] {message}");
-            if (exception != null)
-                Debug.WriteLine($"[LogDuck Exception] {exception}");
-        }
-    }
+    private void LogWarning(string message, Exception? exception = null) =>
+        _logger.LogWarning(exception, message);
 
     private readonly record struct AttemptOutcome(
         HttpStatusCode Status, string Body, TimeSpan? RetryAfter, Exception? Transport, Exception? Unexpected);
@@ -618,66 +604,25 @@ public partial class LogDuckClient : ILogDuckClient
     }
 
     /// <summary>
-    /// Internal payload that includes Source from config.
+    /// The event as it goes on the wire. A name CloudEvents requires in all lower case is spelled
+    /// out; the serialiser options cover the rest.
     /// </summary>
     private class EventPayload
     {
-        [JsonPropertyName("type")]
-        public string Type { get; set; } = string.Empty;
-
-        [JsonPropertyName("source")]
-        public string Source { get; set; } = string.Empty;
-
-        [JsonPropertyName("subject")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? Subject { get; set; }
-
-        [JsonPropertyName("sessionid")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? SessionId { get; set; }
-
-        [JsonPropertyName("message")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? Message { get; set; }
-
-        [JsonPropertyName("time")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public DateTimeOffset? Time { get; set; }
-
-        [JsonPropertyName("data")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public Dictionary<string, object?>? Data { get; set; }
-
-        [JsonPropertyName("emoji")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? Emoji { get; set; }
-
-        [JsonPropertyName("userid")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserId { get; set; }
-
-        [JsonPropertyName("userip")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserIp { get; set; }
-
-        [JsonPropertyName("usercountry")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserCountry { get; set; }
-
-        [JsonPropertyName("userregion")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserRegion { get; set; }
-
-        [JsonPropertyName("usercity")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserCity { get; set; }
-
-        [JsonPropertyName("userlat")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserLatitude { get; set; }
-
-        [JsonPropertyName("userlon")]
-        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        public string? UserLongitude { get; set; }
+        public required string Type { get; init; }
+        public required string Source { get; init; }
+        public string? Subject { get; init; }
+        [JsonPropertyName("sessionid")] public string? SessionId { get; init; }
+        public string? Message { get; init; }
+        public DateTimeOffset? Time { get; init; }
+        public Dictionary<string, object?>? Data { get; init; }
+        public string? Emoji { get; init; }
+        [JsonPropertyName("userid")] public string? UserId { get; init; }
+        [JsonPropertyName("userip")] public string? UserIp { get; init; }
+        [JsonPropertyName("usercountry")] public string? UserCountry { get; init; }
+        [JsonPropertyName("userregion")] public string? UserRegion { get; init; }
+        [JsonPropertyName("usercity")] public string? UserCity { get; init; }
+        [JsonPropertyName("userlat")] public string? UserLatitude { get; init; }
+        [JsonPropertyName("userlon")] public string? UserLongitude { get; init; }
     }
 }

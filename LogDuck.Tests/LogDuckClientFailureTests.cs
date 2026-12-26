@@ -339,7 +339,7 @@ public class LogDuckClientFailureTests
 
         var ex = await Assert.ThrowsAsync<LogDuckException>(() => client.SendEventAsync(Event()));
 
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.StatusCode);
+        Assert.Null(ex.StatusCode);
         Assert.Contains("timed out", ex.Message);
     }
 

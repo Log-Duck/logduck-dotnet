@@ -162,7 +162,7 @@ By default, errors are logged and methods return `null`; this covers invalid inp
 | 413 | `PAYLOAD_TOO_LARGE` | Request body over 64 KiB |
 | 429 | `RATE_LIMIT_ERROR` | Too many events this minute; `RetryAfter` says how long to wait |
 | 429 | `EVENT_CAP_EXCEEDED` | The project's monthly event cap is reached; `RetryAfter` is the time to the reset when known, otherwise `null` |
-| 503 | `null` | Network failure or timeout |
+| `null` | `null` | No response: a network failure or a timeout |
 
 Validation failures caught before sending are reported as 400 with `Code` `null`, except an oversized body, which is reported as 413 with `Code` `PAYLOAD_TOO_LARGE`, as the server does, so one check handles both. So is invalid configuration — a missing API key or one containing a control character, a missing `Source`, or a `BaseUrl` that is not allowed — which is never sent or retried. Messages and logs never contain the key.
 

@@ -276,7 +276,7 @@ public class LogDuckClientConfigurationTests
 
         var ex = await Assert.ThrowsAsync<LogDuckException>(() => client.SendEventAsync(Event()));
 
-        Assert.Equal(HttpStatusCode.ServiceUnavailable, ex.StatusCode);
+        Assert.Null(ex.StatusCode);
         Assert.IsType<IOException>(ex.InnerException);
     }
 
