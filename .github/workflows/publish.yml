@@ -1,11 +1,16 @@
 # Publishes the package to nuget.org.
 #
-#   git tag v2.0.1 && git push origin v2.0.1
+#   git tag vX.Y.Z && git push origin vX.Y.Z
 #
 # The tag carries the version, but LogDuck.csproj is still the source of truth:
 # the job fails unless the two agree. That keeps the shipped version readable in
 # the source tree instead of living only in git history, and turns a mistyped
 # tag into a failed build rather than a surprise package.
+#
+# A manual run (workflow_dispatch) exists only to re-run a release whose tag
+# push produced no run. It must be started against the tag ref
+# (gh workflow run publish.yml --ref vX.Y.Z), and it is refused on a branch:
+# a version published from one could never be matched to a tag.
 #
 # Publishing uses nuget.org trusted publishing — no API key is stored here. The
 # job trades a signed GitHub OIDC token for a nuget.org key valid for one hour.
@@ -39,14 +44,13 @@ jobs:
       # nuget.org key. Without it, NuGet/login fails with no token to send.
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
+            11.0.x
 
       - name: Resolve and check the version
         id: version
@@ -57,13 +61,16 @@ jobs:
             exit 1
           fi
 
-          # A manual run has no tag to check against, so the csproj stands alone.
-          if [[ "${{ github.ref_type }}" == "tag" ]]; then
-            tag="${GITHUB_REF_NAME#v}"
-            if [[ "$tag" != "$csproj" ]]; then
-              echo "::error::Tag says $tag but LogDuck.csproj says $csproj. Bump the csproj and re-tag."
-              exit 1
-            fi
+          # Manual runs included: only a v* tag ref may publish.
+          if [[ "$GITHUB_REF_TYPE" != "tag" || "$GITHUB_REF_NAME" != v* ]]; then
+            echo "::error::Publishing needs a v* tag ref, not $GITHUB_REF_TYPE '$GITHUB_REF_NAME'. Run it with --ref vX.Y.Z."
+            exit 1
+          fi
+
+          tag="${GITHUB_REF_NAME#v}"
+          if [[ "$tag" != "$csproj" ]]; then
+            echo "::error::Tag says $tag but LogDuck.csproj says $csproj. Bump the csproj and re-tag."
+            exit 1
           fi
 
           echo "Publishing version $csproj"
@@ -85,20 +92,20 @@ jobs:
           echo "Version $v is free."
 
       - run: dotnet restore LogDuck/LogDuck.csproj
-      - run: dotnet build LogDuck/LogDuck.csproj --no-restore -c Release
-
-      # The tests have their own restore graph, so they build separately. Never
-      # push a package that has not passed them.
-      - run: dotnet test LogDuck.Tests/LogDuck.Tests.csproj -c Release
-
       # ContinuousIntegrationBuild normalises paths embedded in the assembly, so
       # the package does not carry a runner's directory layout, and it is what
       # makes SourceLink resolve against the commit rather than a local path.
+      - run: dotnet build LogDuck/LogDuck.csproj --no-restore -c Release -p:ContinuousIntegrationBuild=true
+
+      # The tests have their own restore graph, so they build separately. Never
+      # push a package that has not passed them.
+      - run: dotnet test --project LogDuck.Tests -c Release --framework net10.0
+      - run: dotnet test --project LogDuck.Tests -c Release --framework net11.0
+
       - name: Pack
         run: |
           dotnet pack LogDuck/LogDuck.csproj \
             --no-build -c Release -o artifacts \
-            -p:ContinuousIntegrationBuild=true \
             --include-symbols -p:SymbolPackageFormat=snupkg
 
       - name: Check the publishing identity is configured
@@ -130,7 +137,7 @@ jobs:
 
       # The exact bytes that went to NuGet, kept for 90 days. Useful when a
       # published package behaves differently from a local pack.
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: nuget-package-${{ steps.version.outputs.value }}
           path: artifacts/*

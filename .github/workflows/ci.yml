@@ -1,10 +1,13 @@
-# Builds and tests the SDK on every push and pull request.
+# Builds and tests the SDK on every push and pull request, and weekly so a new
+# runtime or SDK release that breaks the build shows up without a commit.
 name: CI
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 5 * * 1"
   workflow_dispatch:
 
 jobs:
@@ -12,21 +15,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
 
-      # The library multi-targets net8.0/net9.0/net10.0, so every runtime it
-      # claims to support has to be installed or the build fails on the missing
-      # one.
-      - uses: actions/setup-dotnet@v4
+      # The library targets net10.0; the tests also run on net11.0, which only
+      # the 11 SDK can build, so both are installed (the newest SDK is the one
+      # that runs).
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: |
-            8.0.x
-            9.0.x
             10.0.x
+            11.0.x
 
-      - run: dotnet restore LogDuck/LogDuck.csproj
-      - run: dotnet build LogDuck/LogDuck.csproj --no-restore -c Release
-      - run: dotnet test LogDuck.Tests/LogDuck.Tests.csproj -c Release
+      - run: dotnet restore
+      - run: dotnet build --no-restore -c Release
+
+      # Each framework is named explicitly: the test project adds net11.0 only
+      # when the SDK can build it, so a run that quietly lost the 11 SDK must
+      # fail here rather than test 10 alone.
+      - run: dotnet test --project LogDuck.Tests --no-build -c Release --framework net10.0
+      - run: dotnet test --project LogDuck.Tests --no-build -c Release --framework net11.0
 
       # Packing in CI catches metadata errors — a missing README, a bad license
       # expression — that only surface at pack time, not build time.

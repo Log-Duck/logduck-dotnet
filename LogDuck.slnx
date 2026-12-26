@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="LogDuck/LogDuck.csproj" />
+  <Project Path="LogDuck.Tests/LogDuck.Tests.csproj" />
+</Solution>

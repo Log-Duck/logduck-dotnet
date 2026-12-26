@@ -1,0 +1,19 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: "/"
+    schedule:
+      interval: weekly
+    ignore:
+      # The library's Microsoft.Extensions.* references are a floor its
+      # consumers resolve upward from, not a pin. Raising them forces every
+      # consumer onto that version, so it is a deliberate change, never a
+      # routine bump. Security updates are not affected by this rule.
+      - dependency-name: "Microsoft.Extensions.*"
+    groups:
+      test:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly

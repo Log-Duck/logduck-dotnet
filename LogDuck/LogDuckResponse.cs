@@ -1,5 +1,3 @@
-using System.Text.Json.Serialization;
-
 namespace LogDuck;
 
 /// <summary>
@@ -8,14 +6,11 @@ namespace LogDuck;
 public class LogDuckResponse
 {
     /// <summary>Whether the event was successfully processed.</summary>
-    [JsonPropertyName("success")]
     public bool Success { get; set; }
 
     /// <summary>The unique identifier assigned to the event.</summary>
-    [JsonPropertyName("eventId")]
     public string EventId { get; set; } = string.Empty;
 
     /// <summary>Server timestamp when the event was recorded.</summary>
-    [JsonPropertyName("time")]
     public DateTimeOffset Time { get; set; }
 }

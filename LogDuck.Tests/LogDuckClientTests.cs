@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text.Json;
 using Microsoft.Extensions.Options;
-using Moq;
 using Xunit;
 
 namespace LogDuck.Tests;
@@ -183,7 +182,7 @@ public class LogDuckClientTests
         var result = await client.SendEventAsync(new LogDuckEvent
         {
             Type = "test.event",
-            Emoji = new string('a', 11)
+            Emoji = new string('a', 33)
         });
 
         Assert.Null(result);
@@ -513,7 +512,9 @@ public class LogDuckClientTests
         var ex = await Assert.ThrowsAsync<LogDuckException>(
             () => client.SendEventAsync(new LogDuckEvent { Type = "test.event" }));
 
-        Assert.Equal("Invalid API key", ex.Message);
+        // The body is not LogDuck's error JSON, so the default text stands in for the server's.
+        Assert.Equal("API key missing, invalid, expired or revoked", ex.Message);
+        Assert.Null(ex.Code);
         Assert.Equal(HttpStatusCode.Unauthorized, ex.StatusCode);
     }
 

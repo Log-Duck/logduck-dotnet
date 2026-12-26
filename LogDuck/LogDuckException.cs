@@ -7,33 +7,37 @@ namespace LogDuck;
 /// </summary>
 public class LogDuckException : Exception
 {
-    /// <summary>HTTP status code from the failed request.</summary>
-    public HttpStatusCode StatusCode { get; }
+    /// <summary>
+    /// The server's HTTP status code. Null when no response arrived: a network failure or a
+    /// timeout. 400 (413 for an oversized body) when the client refused the event itself.
+    /// </summary>
+    public HttpStatusCode? StatusCode { get; }
 
     /// <summary>Raw response body from the failed request, if available.</summary>
     public string? ResponseBody { get; }
 
     /// <summary>
-    /// How long the server asked the caller to wait before retrying, from the Retry-After header.
-    /// Set on rate-limit (429) failures; null otherwise. Use it to queue or back off rather than
-    /// dropping the event.
+    /// How long to wait before sending again. On a rate limit (429) it is the server's Retry-After,
+    /// or 60 seconds when the header is missing; use it to queue the event rather than drop it.
+    /// On <c>EVENT_CAP_EXCEEDED</c> it is the time until the billing cycle resets when the server
+    /// sent one, and null when it did not. Null on every other failure.
     /// </summary>
     public TimeSpan? RetryAfter { get; init; }
 
     /// <summary>
-    /// Creates a new LogDuckException.
+    /// The server's error code, e.g. <c>VALIDATION_ERROR</c>, <c>RATE_LIMIT_ERROR</c> or
+    /// <c>EVENT_CAP_EXCEEDED</c>. Null when the failure did not come from a server response with
+    /// a code: client-side validation, network failures and timeouts, or a body that is not
+    /// LogDuck's error JSON. The one exception is a body refused locally for its size, which
+    /// carries <c>PAYLOAD_TOO_LARGE</c> as the server's 413 does.
     /// </summary>
-    public LogDuckException(string message, HttpStatusCode statusCode, string? responseBody = null)
-        : base(message)
-    {
-        StatusCode = statusCode;
-        ResponseBody = responseBody;
-    }
+    public string? Code { get; init; }
 
     /// <summary>
-    /// Creates a new LogDuckException with an inner exception.
+    /// Creates a new LogDuckException.
     /// </summary>
-    public LogDuckException(string message, HttpStatusCode statusCode, string? responseBody, Exception innerException)
+    public LogDuckException(
+        string message, HttpStatusCode? statusCode = null, string? responseBody = null, Exception? innerException = null)
         : base(message, innerException)
     {
         StatusCode = statusCode;
