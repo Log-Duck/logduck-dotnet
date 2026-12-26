@@ -6,6 +6,7 @@ using System.Reflection;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -14,7 +15,7 @@ namespace LogDuck;
 /// <summary>
 /// Client for sending events to the LogDuck API.
 /// </summary>
-public class LogDuckClient : ILogDuckClient
+public partial class LogDuckClient : ILogDuckClient
 {
     /// <summary>The server's limit on <c>data</c>, as compact UTF-8 JSON.</summary>
     internal const int MaxDataBytes = 56 * 1024;
@@ -29,6 +30,22 @@ public class LogDuckClient : ILogDuckClient
     internal const string PayloadTooLarge = "PAYLOAD_TOO_LARGE";
 
     private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromSeconds(1);
+
+    private const int MaxUserIdLength = 128;
+    private const string DefaultUserIdTooLong = "UserId in the options exceeds 128 characters";
+    private const string TypeInvalid =
+        "Type may contain only letters, digits, underscores and dots, and must start with a letter";
+
+    // The server's rules. \z rather than $, which would let a trailing newline through.
+    [GeneratedRegex(@"^[A-Za-z][A-Za-z0-9_.]*\z", RegexOptions.CultureInvariant)]
+    private static partial Regex TypePattern();
+
+    [GeneratedRegex(@"^[A-Za-z]{2}\z", RegexOptions.CultureInvariant)]
+    private static partial Regex CountryPattern();
+
+    // A name made only of these looks empty, so the server refuses it.
+    [GeneratedRegex(@"[^\s\u200B-\u200D\u2060\uFEFF]", RegexOptions.CultureInvariant)]
+    private static partial Regex VisibleCharacter();
 
     private const string ApiKeyInvalid = "API key is invalid: it contains a control character";
     private const string BaseUrlInvalid = "BaseUrl must be an absolute https URL (plain http only for localhost)";
@@ -115,6 +132,12 @@ public class LogDuckClient : ILogDuckClient
         else if (_options.Source.Length > 200)
         {
             LogWarning("LogDuck validation failed: Source exceeds 200 characters");
+            isValid = false;
+        }
+
+        if (_options.UserId?.Length > MaxUserIdLength)
+        {
+            LogWarning($"LogDuck validation failed: {DefaultUserIdTooLong}");
             isValid = false;
         }
 
@@ -223,6 +246,8 @@ public class LogDuckClient : ILogDuckClient
             return "Type is required";
         if (logEvent.Type.Length > 100)
             return "Type exceeds 100 characters";
+        if (!TypePattern().IsMatch(logEvent.Type))
+            return TypeInvalid;
         if (string.IsNullOrEmpty(_options.Source))
             return "Source is not configured";
         if (_options.Source.Length > 200)
@@ -237,9 +262,53 @@ public class LogDuckClient : ILogDuckClient
             return "Message exceeds 500 characters";
         if (logEvent.Emoji?.Length > 10)
             return "Emoji exceeds 10 characters";
+        if (logEvent.UserId?.Length > MaxUserIdLength)
+            return $"UserId exceeds {MaxUserIdLength} characters";
+        if (logEvent.UserId is null && _options.UserId?.Length > MaxUserIdLength)
+            return DefaultUserIdTooLong;
+
+        return LocationProblem(logEvent);
+    }
+
+    /// <summary>What is wrong with where the event says its user is, or null.</summary>
+    private static string? LocationProblem(LogDuckEvent logEvent)
+    {
+        // The format is left to the server: .NET's own parser accepts forms the server refuses.
+        if (logEvent.UserIp is { } ip && string.IsNullOrWhiteSpace(ip))
+            return "UserIp must not be blank; leave it null instead";
+        if (logEvent.UserCountry is { } country && !CountryPattern().IsMatch(country))
+            return "UserCountry must be a two-letter ISO 3166-1 code, e.g. \"NO\"";
+        if (PlaceNameProblem(nameof(logEvent.UserRegion), logEvent.UserRegion) is { } region)
+            return region;
+        if (PlaceNameProblem(nameof(logEvent.UserCity), logEvent.UserCity) is { } city)
+            return city;
+        if (logEvent.UserCountry is null && (logEvent.UserRegion ?? logEvent.UserCity) is not null)
+            return $"UserCountry is required with {(logEvent.UserCity is null ? "UserRegion" : "UserCity")}";
+        if (logEvent.UserLatitude is null != logEvent.UserLongitude is null)
+            return "UserLatitude and UserLongitude must be set together";
+        // Written so that NaN fails too.
+        if (logEvent.UserLatitude is { } latitude && !(Math.Abs(latitude) <= 90))
+            return "UserLatitude must be between -90 and 90";
+        if (logEvent.UserLongitude is { } longitude && !(Math.Abs(longitude) <= 180))
+            return "UserLongitude must be between -180 and 180";
 
         return null;
+
+        static string? PlaceNameProblem(string field, string? name)
+        {
+            if (name is null)
+                return null;
+            if (!VisibleCharacter().IsMatch(name))
+                return $"{field} must not be blank; leave it null instead";
+            return name.Trim().Length > 100 ? $"{field} exceeds 100 characters" : null;
+        }
     }
+
+    /// <summary>
+    /// Two decimals, about 1 km: what the server keeps. Rounding here means an exact position never
+    /// leaves the process. A string because CloudEvents has no decimal type.
+    /// </summary>
+    private static string? Coordinate(double? degrees) => degrees?.ToString("F2", CultureInfo.InvariantCulture);
 
     private EventPayload BuildPayload(LogDuckEvent logEvent)
     {
@@ -252,7 +321,15 @@ public class LogDuckClient : ILogDuckClient
             Message = logEvent.Message,
             Time = logEvent.Time,
             Data = logEvent.Data,
-            Emoji = logEvent.Emoji
+            Emoji = logEvent.Emoji,
+            // Null falls back to the default; empty is how an event says it has no user.
+            UserId = (logEvent.UserId ?? _options.UserId) is { Length: > 0 } userId ? userId : null,
+            UserIp = logEvent.UserIp,
+            UserCountry = logEvent.UserCountry,
+            UserRegion = logEvent.UserRegion,
+            UserCity = logEvent.UserCity,
+            UserLatitude = Coordinate(logEvent.UserLatitude),
+            UserLongitude = Coordinate(logEvent.UserLongitude)
         };
     }
 
@@ -574,5 +651,33 @@ public class LogDuckClient : ILogDuckClient
         [JsonPropertyName("emoji")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string? Emoji { get; set; }
+
+        [JsonPropertyName("userid")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? UserId { get; set; }
+
+        [JsonPropertyName("userip")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? UserIp { get; set; }
+
+        [JsonPropertyName("usercountry")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? UserCountry { get; set; }
+
+        [JsonPropertyName("userregion")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? UserRegion { get; set; }
+
+        [JsonPropertyName("usercity")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? UserCity { get; set; }
+
+        [JsonPropertyName("userlat")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? UserLatitude { get; set; }
+
+        [JsonPropertyName("userlon")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? UserLongitude { get; set; }
     }
 }

@@ -19,6 +19,14 @@ public class LogDuckOptions
     public string Source { get; set; } = string.Empty;
 
     /// <summary>
+    /// The user ID for events that set none of their own (optional, max 128 characters). For an app
+    /// with one signed-in user; a change takes effect on the next send, so it can be set at sign-in
+    /// and cleared at sign-out. Leave it unset on a server that handles several users, and set
+    /// <see cref="LogDuckEvent.UserId"/> on each event instead.
+    /// </summary>
+    public string? UserId { get; set; }
+
+    /// <summary>
     /// The API's base URL. Default is https://api.logduck.com. Change it only to reach a different
     /// LogDuck deployment; the client appends <c>/v1/events</c>. Must be an absolute https URL;
     /// plain http, which would send the API key unencrypted, is accepted only for localhost,

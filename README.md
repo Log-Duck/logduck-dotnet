@@ -83,6 +83,7 @@ public class OrderService
 |--------|------|---------|-------------|
 | `ApiKey` | string | `""` | Your LogDuck API key (required, must start with `ld_`). Surrounding whitespace, such as the newline at the end of a secret file, is trimmed |
 | `Source` | string | `""` | Identifies your app/service (required, max 200 chars) |
+| `UserId` | string? | `null` | User ID for events that set none of their own (max 128 chars), see [The end user](#the-end-user) |
 | `ThrowOnError` | bool | `false` | When `true`, throws `LogDuckException` on errors |
 | `RetryEnabled` | bool | `true` | Retries once on transient errors (5xx, network failures, timeouts, 429) |
 | `MaxRetryDelay` | TimeSpan | 10s | Longest the client will wait before retrying a rate-limited (429) request |
@@ -90,6 +91,30 @@ public class OrderService
 | `BaseUrl` | string | `https://api.logduck.com` | API base URL; `/v1/events` is appended. Must be `https`; plain `http` is accepted only for `localhost`, `127.0.0.1` and `::1` |
 
 The client sets the URL, headers and timeout on each request and never changes the `HttpClient` it is given, so that `HttpClient` can be shared. That `HttpClient`'s own `Timeout` still applies on top of `Timeout` above: `AddLogDuck` turns it off for the client it registers, and if you construct `LogDuckClient` with an `HttpClient` of your own whose `Timeout` is shorter (100 seconds unless you set it), the client logs a warning. `AddLogDuck` also turns off redirects, so the API key is never passed on to another address; do the same (`AllowAutoRedirect = false`) on a handler of your own.
+
+## The end user
+
+An event can say who acted and where they are:
+
+```csharp
+await _logDuck.SendEventAsync(new LogDuckEvent
+{
+    Type = "order.completed",
+    Subject = "order_1234",   // what it happened to
+    UserId = "user_42",       // who did it
+    UserIp = "203.0.113.7"    // where they are
+});
+```
+
+**`UserId`** is your own ID for the person. Use an opaque ID, not an email address. In an app with one signed-in user, set `LogDuckOptions.UserId` instead: it applies to every event that sets none of its own, and a change takes effect on the next send. An empty `UserId` on an event sends no user ID. Leave the option unset on a server that handles several users.
+
+**Where the user is.** An event from your server is otherwise placed where the server is. Send one of these:
+
+- `UserIp`: the user's address, for example from `X-Forwarded-For`. LogDuck looks up the location and does not store the address. It is personal data, so your privacy notice should say that you send it. Leave it out in an app on the user's own device, where LogDuck already sees the address.
+- `UserCountry` (two-letter code), with `UserRegion` and `UserCity` by name. Add the region when the city's name is not unique in its country.
+- `UserLatitude` and `UserLongitude`, together. They are rounded to 2 decimals, about 1 km, before they are sent.
+
+If you set any of the last two, `UserIp` is ignored.
 
 ## Retry Behavior
 
@@ -173,13 +198,18 @@ The SDK validates events before sending:
 
 | Field | Constraint |
 |-------|-----------|
-| `Type` | Required, max 100 characters |
+| `Type` | Required, max 100 characters; letters, digits, `_` and `.`, starting with a letter |
 | `Source` (from config) | Required, max 200 characters |
 | `Subject` | Max 500 characters |
 | `SessionId` | Max 256 characters |
 | `Message` | Max 500 characters |
 | `Emoji` | Max 10 characters |
 | `Data` | Max 57,344 bytes as compact UTF-8 JSON |
+| `UserId` | Max 128 characters |
+| `UserIp` | Not blank; the server checks the format |
+| `UserCountry` | Two letters; required with `UserRegion` or `UserCity` |
+| `UserRegion`, `UserCity` | Not blank, max 100 characters |
+| `UserLatitude`, `UserLongitude` | Set together; -90 to 90 and -180 to 180 |
 | Whole request | Max 65,536 bytes; reported as 413 |
 
 Lengths count UTF-16 code units (`string.Length`), as the server does.
@@ -196,14 +226,14 @@ if (!logDuck.ValidateConfiguration())
 
 **Wire names.** The event is a CloudEvents 1.0 document, and a CloudEvents
 extension attribute name must be lowercase alphanumeric. `SessionId` is
-therefore sent as `sessionid`. Every other property maps to its own lowercase
-name. You only need this if you are comparing against the raw HTTP API.
+therefore sent as `sessionid`, and `UserLatitude` and `UserLongitude` as
+`userlat` and `userlon`. Every other property maps to its own lowercase name. You only need this if you are comparing against the raw HTTP API.
 
 **`Message` is what a push notification shows.** Without it the notification
 body falls back to listing the first few `Data` keys, which reads like
 `orderId: 1234, amount: 4999` rather than "Order #1234 completed".
 
-**Naming `Type`:** the server lowercases it and requires `^[a-z][a-z0-9_.]*$` — letters, digits, `_` and `.`, starting with a letter. So `order.placed` and `user.signup_completed` are fine; `order-placed` is rejected with a 400. Dots are the conventional separator.
+**Naming `Type`:** letters, digits, `_` and `.`, starting with a letter. So `order.placed` and `user.signup_completed` are fine; `order-placed` is refused before it is sent. The server lowercases the type. Dots are the conventional separator.
 
 ## What the server adds
 

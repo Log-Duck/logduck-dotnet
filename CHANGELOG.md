@@ -10,6 +10,8 @@ The first beta. Until 1.1.0, a new minor version may contain breaking changes; t
 
 ### Added
 
+- `LogDuckEvent.UserId`, the end user who acted, and `LogDuckOptions.UserId`, a default for events that set none.
+- Where the end user is: `UserIp`, `UserCountry`, `UserRegion`, `UserCity`, `UserLatitude` and `UserLongitude`.
 - `LogDuckOptions.BaseUrl` (default `https://api.logduck.com`).
 - `LogDuckException.Code`, the server's error code (e.g. `VALIDATION_ERROR`, `EVENT_CAP_EXCEEDED`).
   A body refused locally for its size carries `PAYLOAD_TOO_LARGE`, as the server's 413 does.
@@ -17,6 +19,7 @@ The first beta. Until 1.1.0, a new minor version may contain breaking changes; t
 
 ### Changed
 
+- An event type the server would refuse, such as `order-placed`, is refused before it is sent.
 - Targets .NET 10 only; .NET 8 and 9 are end of life. Runs on .NET 10 and later.
 - A 429 with `EVENT_CAP_EXCEEDED` (the project's monthly cap) fails at once, without retry or wait.
   `RetryAfter` is the server's `Retry-After` when sent, otherwise `null` rather than 60 seconds.
